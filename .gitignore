@@ -1,0 +1,12 @@
+/.emacs
+/.cache
+/target
+/.env.just
+/.agent-shell
+/nix-cage.json
+/.claude
+/.codex
+/tmp
+/*.log
+/result
+/result-*
