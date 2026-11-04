@@ -1,0 +1,376 @@
+mod support;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use support::fakegrbl::{Event as SimEvent, Options, Sim};
+use ttycnc::dialect::{Dialect, Grbl11, State};
+use ttycnc::gcode::{Program, Rates};
+use ttycnc::machine::{Command, Event, Handle, Link, RunView, Snapshot};
+
+struct Rig {
+    sim: Sim,
+    handle: Handle,
+    events: Vec<Event>,
+}
+
+impl Rig {
+    fn new(options: Options) -> Self {
+        let sim = Sim::start(options);
+        let handle = Handle::spawn(|| {});
+        handle.send(Command::Connect(sim.path().to_string_lossy().into()));
+        let mut rig = Self {
+            sim,
+            handle,
+            events: Vec::new(),
+        };
+        rig.wait(Duration::from_secs(10), |s, _| {
+            s.link == Link::Ready && s.status.is_some()
+        });
+        rig
+    }
+
+    fn fast() -> Self {
+        Self::new(Options {
+            scale: 20.0,
+            ..Options::default()
+        })
+    }
+
+    fn wait(
+        &mut self,
+        timeout: Duration,
+        mut done: impl FnMut(&Snapshot, &[Event]) -> bool,
+    ) -> Snapshot {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.events.extend(self.handle.events());
+            let snapshot = self.handle.snapshot();
+            if done(&snapshot, &self.events) {
+                return snapshot;
+            }
+            if Instant::now() > deadline {
+                panic!(
+                    "timed out\nsnapshot: {snapshot:?}\nevents: {:?}\nsim: {:?}",
+                    self.events,
+                    self.sim.stats()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn idle(&mut self) -> Snapshot {
+        self.wait(Duration::from_secs(10), |s, _| {
+            s.state() == Some(&State::Idle) && s.run == RunView::Idle && !s.jogging
+        })
+    }
+
+    fn start(&mut self, name: &str, program: &Arc<Program>) {
+        self.handle.send(Command::Start {
+            name: name.into(),
+            program: program.clone(),
+        });
+    }
+
+    fn done(&mut self) -> Snapshot {
+        self.wait(Duration::from_secs(60), |_, e| {
+            e.iter().any(|e| matches!(e, Event::JobDone { .. }))
+        })
+    }
+}
+
+fn program(text: &str) -> Arc<Program> {
+    let check = |b: &ttycnc::gcode::Block| Grbl11.check(b);
+    Arc::new(Program::parse(text, &Rates::default(), &check))
+}
+
+fn data(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.002)
+}
+
+#[test]
+fn connects_and_reads_settings() {
+    let mut rig = Rig::fast();
+    let s = rig.idle();
+    assert_eq!(s.dialect, "Grbl 1.1");
+    assert_eq!(s.version, "Grbl 1.1h");
+    assert_eq!(s.settings.get(&110).map(String::as_str), Some("5000.000"));
+    assert_eq!(s.rates.max_rate, [5000.0, 5000.0, 1000.0]);
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, Event::Connected { .. }))
+    );
+}
+
+#[test]
+fn arcs_stream_completely_without_overflow() {
+    let mut rig = Rig::new(Options {
+        scale: 50.0,
+        ..Options::default()
+    });
+    let p = program(&data("arcs.nc"));
+    assert_eq!(p.errors(), 0);
+    let longest = p.lines.iter().map(|l| l.text.len() + 1).max().unwrap();
+    rig.start("arcs", &p);
+    let s = rig.done();
+    let stats = rig.sim.stats();
+    assert_eq!(stats.overflows, 0);
+    assert!(stats.max_rx > 127 - longest, "max rx {}", stats.max_rx);
+    assert!(stats.max_rx <= 127);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    let job_lines = stats
+        .events
+        .iter()
+        .filter(|e| matches!(e, SimEvent::Line(l) if !l.starts_with('$')))
+        .count();
+    assert_eq!(job_lines, p.lines.len());
+    assert!(close(stats.mpos, p.end), "{:?} vs {:?}", stats.mpos, p.end);
+    assert!(close(s.mpos.unwrap(), p.end));
+}
+
+fn stop_rig() -> (Rig, Arc<Program>) {
+    let mut rig = Rig::new(Options {
+        scale: 4.0,
+        ..Options::default()
+    });
+    let p = program(&data("slow.nc"));
+    rig.start("slow", &p);
+    rig.wait(Duration::from_secs(20), |s, _| {
+        s.state() == Some(&State::Run) && s.mpos.is_some_and(|m| m[0] > 3.0)
+    });
+    (rig, p)
+}
+
+#[test]
+fn stop_holds_before_reset_and_keeps_position() {
+    let (mut rig, _) = stop_rig();
+    rig.handle.send(Command::Stop);
+    rig.wait(Duration::from_secs(20), |_, e| {
+        e.iter().any(|e| matches!(e, Event::JobStopped { .. }))
+    });
+    let s = rig.idle();
+    let stats = rig.sim.stats();
+    assert_eq!(stats.resets_losing_position, 0);
+    assert!(!stats.alarm);
+    let control: Vec<&SimEvent> = stats
+        .events
+        .iter()
+        .filter(|e| matches!(e, SimEvent::Hold { .. } | SimEvent::Reset { .. }))
+        .collect();
+    assert_eq!(
+        control,
+        vec![
+            &SimEvent::Hold { moving: true },
+            &SimEvent::Reset { moving: false }
+        ]
+    );
+    let target = stats.mpos;
+    let after = rig.wait(Duration::from_secs(5), |s, _| {
+        s.mpos.is_some_and(|m| close(m, target))
+    });
+    assert!(close(after.mpos.unwrap(), stats.mpos));
+    assert_eq!(s.run, RunView::Idle);
+}
+
+#[test]
+fn hold_and_resume_finish_at_the_end() {
+    let (mut rig, p) = stop_rig();
+    rig.handle.send(Command::Hold);
+    let held = rig.wait(Duration::from_secs(10), |s, _| {
+        s.state() == Some(&State::Hold(0)) && s.run == RunView::Holding
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let still = rig.handle.snapshot();
+    assert!(close(held.mpos.unwrap(), still.mpos.unwrap()));
+    rig.handle.send(Command::Resume);
+    rig.done();
+    let stats = rig.sim.stats();
+    assert!(close(stats.mpos, p.end), "{:?}", stats.mpos);
+    assert_eq!(stats.holds, 1);
+    assert_eq!(stats.resets, 0);
+}
+
+#[test]
+fn jog_steps_move_exactly() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    for (delta, feed) in [
+        ([1.0, 0.0, 0.0], 1000.0),
+        ([0.0, 0.1, 0.0], 500.0),
+        ([0.0, 0.0, -10.0], 300.0),
+        ([0.01, 0.0, 0.0], 100.0),
+    ] {
+        let before = rig.sim.stats().mpos;
+        rig.handle.send(Command::Jog { delta, feed });
+        rig.wait(Duration::from_secs(10), |s, _| {
+            s.state() == Some(&State::Jog) || s.mpos.is_some_and(|m| !close(m, before))
+        });
+        rig.idle();
+        let after = rig.sim.stats().mpos;
+        for i in 0..3 {
+            assert!(
+                (after[i] - before[i] - delta[i]).abs() < 1e-9,
+                "{before:?} -> {after:?} for {delta:?}"
+            );
+        }
+    }
+    let stats = rig.sim.stats();
+    assert!(
+        stats.setting_writes.is_empty(),
+        "{:?}",
+        stats.setting_writes
+    );
+    assert_eq!(stats.jogs[0], "$J=G91G21X1F1000");
+}
+
+#[test]
+fn continuous_jog_stops_after_release() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    rig.handle.send(Command::JogStart {
+        direction: [1.0, 0.0, 0.0],
+        feed: 600.0,
+    });
+    rig.wait(Duration::from_secs(5), |s, _| {
+        s.mpos.is_some_and(|m| m[0] > 5.0)
+    });
+    rig.handle.send(Command::JogStop);
+    rig.idle();
+    let stopped = rig.sim.stats();
+    std::thread::sleep(Duration::from_millis(300));
+    let later = rig.sim.stats();
+    assert_eq!(stopped.mpos, later.mpos);
+    let cancel = later
+        .events
+        .iter()
+        .position(|e| *e == SimEvent::JogCancel)
+        .expect("jog cancel sent");
+    assert!(
+        !later.events[cancel..]
+            .iter()
+            .any(|e| matches!(e, SimEvent::Line(l) if l.starts_with("$J="))),
+        "jog lines after cancel"
+    );
+    let overrun = later.mpos[0];
+    assert!(overrun < 5.0 + 600.0 / 60.0 * 1.5, "overrun to {overrun}");
+}
+
+#[test]
+fn error_in_job_holds_and_resume_continues() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    let p = program("G1 X5 F600\nG41\nG1 X10\n");
+    assert_eq!(p.errors(), 1);
+    rig.start("err", &p);
+    let s = rig.wait(Duration::from_secs(10), |s, _| {
+        s.run == RunView::HeldOnError
+    });
+    assert!(s.job.is_some());
+    assert!(rig.events.iter().any(|e| matches!(
+        e,
+        Event::Error {
+            code: 20,
+            source: Some(2),
+            ..
+        }
+    )));
+    rig.handle.send(Command::Resume);
+    rig.done();
+    assert!(close(rig.sim.stats().mpos, [10.0, 0.0, 0.0]));
+}
+
+#[test]
+fn alarm_aborts_job_and_unlock_recovers() {
+    let (mut rig, _) = stop_rig();
+    rig.sim.alarm(1);
+    let s = rig.wait(Duration::from_secs(10), |s, e| {
+        s.state() == Some(&State::Alarm)
+            && s.run == RunView::Idle
+            && e.iter().any(|e| matches!(e, Event::Alarm { code: 1, .. }))
+            && e.iter().any(|e| matches!(e, Event::JobStopped { .. }))
+    });
+    assert!(s.job.is_none());
+    rig.wait(Duration::from_secs(5), |s, _| s.in_flight == 0);
+    rig.handle.send(Command::Unlock);
+    rig.idle();
+}
+
+#[test]
+fn set_zero_and_go_back_to_zero() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    rig.handle.send(Command::Jog {
+        delta: [3.0, 4.0, -1.0],
+        feed: 1000.0,
+    });
+    rig.wait(Duration::from_secs(5), |s, _| {
+        s.mpos.is_some_and(|m| close(m, [3.0, 4.0, -1.0]))
+    });
+    rig.idle();
+    rig.handle.send(Command::SetZero([true, true, true]));
+    rig.wait(Duration::from_secs(5), |s, _| {
+        s.wpos.is_some_and(|w| close(w, [0.0; 3]))
+            && s.wco.is_some_and(|w| close(w, [3.0, 4.0, -1.0]))
+    });
+    rig.handle.send(Command::Jog {
+        delta: [-2.0, 1.0, -2.0],
+        feed: 1000.0,
+    });
+    rig.wait(Duration::from_secs(5), |s, _| {
+        s.wpos.is_some_and(|w| close(w, [-2.0, 1.0, -2.0]))
+    });
+    rig.idle();
+    rig.handle.send(Command::GoToZero { feed: 1000.0 });
+    rig.wait(Duration::from_secs(10), |s, _| {
+        s.wpos.is_some_and(|w| close(w, [0.0; 3]))
+    });
+    let jogs = rig.sim.stats().jogs;
+    assert_eq!(
+        &jogs[jogs.len() - 2..],
+        ["$J=G90G21Z0F1000", "$J=G90G21X0Y0F1000"]
+    );
+    assert!(rig.sim.stats().setting_writes.is_empty());
+}
+
+#[test]
+fn reset_while_idle_resyncs() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    rig.handle.send(Command::Reset);
+    rig.sim.wait_for(Duration::from_secs(5), |s| s.resets == 1);
+    rig.idle();
+    let stats = rig.sim.stats();
+    assert_eq!(stats.resets_losing_position, 0);
+    assert!(!stats.alarm);
+    assert_eq!(stats.holds, 0);
+}
+
+#[test]
+fn work_position_form_derives_machine_position() {
+    let mut rig = Rig::new(Options {
+        scale: 20.0,
+        settings10: 0,
+        ..Options::default()
+    });
+    rig.idle();
+    rig.handle.send(Command::Jog {
+        delta: [2.0, 0.0, 0.0],
+        feed: 1000.0,
+    });
+    rig.wait(Duration::from_secs(5), |s, _| {
+        s.wpos.is_some_and(|w| close(w, [2.0, 0.0, 0.0]))
+    });
+    rig.idle();
+    rig.handle.send(Command::SetZero([true, false, false]));
+    let s = rig.wait(Duration::from_secs(5), |s, _| {
+        s.wpos.is_some_and(|w| close(w, [0.0; 3]))
+    });
+    assert!(s.status.as_ref().unwrap().mpos.is_none());
+    assert!(close(s.mpos.unwrap(), [2.0, 0.0, 0.0]), "{s:?}");
+}
