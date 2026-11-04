@@ -6,6 +6,26 @@ description = "CNC controller for Grbl on small screens"
 publish = false
 
 [dependencies]
+egui = { version = "0.37", features = ["default_fonts"] }
+egui-winit = { version = "0.37", default-features = false, features = ["x11"] }
+egui_glow = "0.37"
+glow = "0.17"
+glutin = { version = "0.32", default-features = false, features = [
+  "egl",
+  "glx",
+  "x11",
+] }
+glutin-winit = { version = "0.5", default-features = false, features = [
+  "egl",
+  "glx",
+  "x11",
+] }
+log = "0.4"
+raw-window-handle = "0.6"
+winit = { version = "0.30", default-features = false, features = [
+  "x11",
+  "rwh_06",
+] }
 
 [profile.release]
 lto = true

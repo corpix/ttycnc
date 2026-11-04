@@ -26,6 +26,22 @@ in
     };
     cargoLock.lockFile = "${self}/Cargo.lock";
 
+    postFixup = ''
+      patchelf --add-rpath ${
+        prev.lib.makeLibraryPath (
+          with prev;
+          [
+            libglvnd
+            libxkbcommon
+            libx11
+            libxcursor
+            libxi
+            libxrandr
+          ]
+        )
+      } $out/bin/ttycnc
+    '';
+
     meta = {
       description = "CNC controller for Grbl on small screens";
       mainProgram = "ttycnc";
