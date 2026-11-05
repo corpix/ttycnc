@@ -153,11 +153,8 @@ impl super::app::App {
                         }
                     });
                 if let Some(i) = clicked {
-                    if i == self.browser.selected {
-                        self.act(Action::Enter);
-                    } else {
-                        self.browser.selected = i;
-                    }
+                    self.browser.selected = i;
+                    self.act(Action::Enter);
                 }
             });
             ui.separator();
