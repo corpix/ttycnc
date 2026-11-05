@@ -67,6 +67,9 @@ pub enum Action {
     Disconnect,
     Confirm,
     Cancel,
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +89,18 @@ fn jog_axis(key: Key) -> Option<(usize, f64)> {
         Key::PageDown | Key::Minus => (2, -1.0),
         _ => return None,
     })
+}
+
+fn jog(key: Key, modifiers: Modifiers, repeat: bool) -> Option<Option<Action>> {
+    let (axis, sign) = jog_axis(key)?;
+    if repeat {
+        return Some(None);
+    }
+    Some(Some(if modifiers.shift {
+        Action::JogHold { axis, sign }
+    } else {
+        Action::JogStep { axis, sign }
+    }))
 }
 
 fn digit(key: Key) -> Option<usize> {
@@ -113,7 +128,7 @@ pub fn map(
 ) -> Option<Action> {
     if !pressed {
         return match (context, jog_axis(key)) {
-            (Context::Screen(Screen::Jog), Some(_)) => Some(Action::JogRelease),
+            (Context::Screen(Screen::Jog | Screen::View), Some(_)) => Some(Action::JogRelease),
             _ => None,
         };
     }
@@ -151,15 +166,8 @@ pub fn map(
     }
     match screen {
         Screen::Jog => {
-            if let Some((axis, sign)) = jog_axis(key) {
-                if repeat {
-                    return None;
-                }
-                return Some(if modifiers.shift {
-                    Action::JogHold { axis, sign }
-                } else {
-                    Action::JogStep { axis, sign }
-                });
+            if let Some(action) = jog(key, modifiers, repeat) {
+                return action;
             }
             if let Some(d) = digit(key) {
                 return Some(if d == 0 {
@@ -201,7 +209,18 @@ pub fn map(
             Key::Backslash => Some(Action::OverridesReset),
             _ => None,
         },
-        Screen::View => None,
+        Screen::View => {
+            if let Some(action) = jog(key, modifiers, repeat) {
+                return action;
+            }
+            match (key, digit(key)) {
+                (_, Some(d)) if d > 0 => Some(Action::Step(d - 1)),
+                (Key::CloseBracket, _) => Some(Action::ZoomIn),
+                (Key::OpenBracket, _) => Some(Action::ZoomOut),
+                (Key::Backslash, _) => Some(Action::ZoomFit),
+                _ => None,
+            }
+        }
         Screen::Device => match key {
             Key::ArrowUp => Some(Action::Up),
             Key::ArrowDown => Some(Action::Down),
@@ -300,6 +319,44 @@ mod tests {
             Some(Action::Back)
         );
         assert_eq!(map(files, Key::H, NONE, true, false), None);
+    }
+
+    #[test]
+    fn view_jogs_and_zooms() {
+        let view = Context::Screen(Screen::View);
+        assert_eq!(
+            map(view, Key::ArrowLeft, NONE, true, false),
+            Some(Action::JogStep {
+                axis: 0,
+                sign: -1.0
+            })
+        );
+        assert_eq!(
+            map(view, Key::PageUp, SHIFT, true, false),
+            Some(Action::JogHold { axis: 2, sign: 1.0 })
+        );
+        assert_eq!(
+            map(view, Key::PageUp, SHIFT, false, false),
+            Some(Action::JogRelease)
+        );
+        assert_eq!(
+            map(view, Key::Num2, NONE, true, false),
+            Some(Action::Step(1))
+        );
+        assert_eq!(map(view, Key::Num0, NONE, true, false), None);
+        assert_eq!(map(view, Key::H, NONE, true, false), None);
+        assert_eq!(
+            map(view, Key::CloseBracket, NONE, true, false),
+            Some(Action::ZoomIn)
+        );
+        assert_eq!(
+            map(view, Key::OpenBracket, NONE, true, false),
+            Some(Action::ZoomOut)
+        );
+        assert_eq!(
+            map(view, Key::Backslash, NONE, true, false),
+            Some(Action::ZoomFit)
+        );
     }
 
     #[test]

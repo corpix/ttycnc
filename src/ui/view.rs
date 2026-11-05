@@ -3,6 +3,7 @@ use std::sync::Arc;
 use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui};
 
 use super::app::App;
+use super::keys::Action;
 use super::style;
 use crate::gcode::{Kind, PathPoint, Program};
 
@@ -13,6 +14,8 @@ const REMAINING: Color32 = Color32::from_gray(200);
 const DONE: Color32 = Color32::from_rgb(102, 187, 106);
 const ORIGIN: Color32 = Color32::from_rgb(255, 213, 79);
 const TOOL: Color32 = Color32::from_rgb(239, 83, 80);
+
+pub const MAX_ZOOM: f32 = 256.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
@@ -26,12 +29,18 @@ impl Transform {
         let w = (max[0] - min[0]).max(1e-3);
         let h = (max[1] - min[1]).max(1e-3);
         let scale = (area.width() / w).min(area.height() / h);
-        let cx = (min[0] + max[0]) / 2.0;
-        let cy = (min[1] + max[1]) / 2.0;
-        let c = area.center();
+        Self::around(
+            [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+            scale,
+            area,
+        )
+    }
+
+    pub fn around(center: [f32; 2], scale: f32, rect: Rect) -> Self {
+        let c = rect.center();
         Self {
             scale,
-            origin: Pos2::new(c.x - cx * scale, c.y + cy * scale),
+            origin: Pos2::new(c.x - center[0] * scale, c.y + center[1] * scale),
         }
     }
 
@@ -45,24 +54,25 @@ impl Transform {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dot {
-    pos: Pos2,
+    pos: [f32; 2],
     line: u32,
     kind: Kind,
 }
 
-pub fn decimate(path: &[PathPoint], t: &Transform) -> Vec<Dot> {
+pub fn decimate(path: &[PathPoint], tolerance: f32) -> Vec<Dot> {
     let mut out: Vec<Dot> = Vec::with_capacity(path.len().min(65536));
     for (i, p) in path.iter().enumerate() {
         let dot = Dot {
-            pos: t.screen(p.pos[0], p.pos[1]),
+            pos: [p.pos[0], p.pos[1]],
             line: p.line,
             kind: p.kind,
         };
         let keep = match out.last() {
             None => true,
             Some(last) => {
+                let d = (last.pos[0] - dot.pos[0]).hypot(last.pos[1] - dot.pos[1]);
                 last.kind != dot.kind
-                    || last.pos.distance(dot.pos) >= MIN_STEP
+                    || d >= tolerance
                     || i + 1 == path.len()
                     || path[i + 1].kind != p.kind
             }
@@ -77,7 +87,7 @@ pub fn decimate(path: &[PathPoint], t: &Transform) -> Vec<Dot> {
 pub struct ViewCache {
     program: Arc<Program>,
     rect: Rect,
-    transform: Transform,
+    scale: f32,
     dots: Vec<Dot>,
 }
 
@@ -108,14 +118,19 @@ impl App {
             .filter(|j| j.name == loaded.name && j.total == program.lines.len())
             .map(|j| j.acked as u32);
         let w = self.snap.wpos;
+        let zoom = self.view_zoom;
         ui.horizontal(|ui| {
             ui.label(RichText::new(&loaded.name).strong());
             if let Some(acked) = acked {
                 let total = program.lines.len().max(1) as f32;
                 ui.label(format!("{:.0}%", acked as f32 / total * 100.0));
             }
-            let s = program.bounds.size();
-            ui.label(RichText::new(format!("{:.1} x {:.1} mm", s[0], s[1])).weak());
+            if zoom > 1.0 {
+                ui.label(RichText::new(format!("x{zoom:.0}")).weak());
+            } else {
+                let s = program.bounds.size();
+                ui.label(RichText::new(format!("{:.1} x {:.1} mm", s[0], s[1])).weak());
+            }
             ui.label(
                 RichText::new(format!(
                     "X{} Y{} Z{}",
@@ -129,18 +144,25 @@ impl App {
 
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
         let rect = response.rect;
-        let fresh = self
-            .view_cache
-            .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(&c.program, &program) && c.rect == rect);
+        let (min, max) = bounds(&program);
+        let fit = Transform::fit(min, max, rect);
+        let transform = if zoom > 1.0 {
+            let center = w
+                .map(|p| [p[0] as f32, p[1] as f32])
+                .unwrap_or([(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0]);
+            Transform::around(center, fit.scale * zoom, rect)
+        } else {
+            fit
+        };
+        let fresh = self.view_cache.as_ref().is_some_and(|c| {
+            Arc::ptr_eq(&c.program, &program) && c.rect == rect && c.scale == transform.scale
+        });
         if !fresh {
-            let (min, max) = bounds(&program);
-            let transform = Transform::fit(min, max, rect);
             self.view_cache = Some(ViewCache {
-                dots: decimate(&program.path, &transform),
+                dots: decimate(&program.path, MIN_STEP / transform.scale),
                 program: program.clone(),
                 rect,
-                transform,
+                scale: transform.scale,
             });
         }
         let Some(cache) = &self.view_cache else {
@@ -181,17 +203,17 @@ impl App {
             if stroke == Stroke::NONE {
                 run.clear();
             }
-            run.push(dot.pos);
+            run.push(transform.screen(dot.pos[0], dot.pos[1]));
         }
         flush(&mut run, run_stroke);
 
-        let o = cache.transform.screen(0.0, 0.0);
+        let o = transform.screen(0.0, 0.0);
         let s = Stroke::new(1.0, ORIGIN);
         painter.line_segment([o - egui::vec2(6.0, 0.0), o + egui::vec2(6.0, 0.0)], s);
         painter.line_segment([o - egui::vec2(0.0, 6.0), o + egui::vec2(0.0, 6.0)], s);
 
         if let Some(w) = w {
-            let p = cache.transform.screen(w[0] as f32, w[1] as f32);
+            let p = transform.screen(w[0] as f32, w[1] as f32);
             let inside = rect.shrink(4.0);
             let shown = inside.clamp(p);
             let s = Stroke::new(2.0, TOOL);
@@ -209,6 +231,47 @@ impl App {
                 [shown - egui::vec2(0.0, 10.0), shown + egui::vec2(0.0, 10.0)],
                 s,
             );
+        }
+
+        self.zoom_controls(ui, rect, response.hovered());
+    }
+
+    fn zoom_controls(&mut self, ui: &mut Ui, rect: Rect, hovered: bool) {
+        let size = egui::vec2(36.0, 30.0);
+        let mut at = rect.right_top() + egui::vec2(-4.0 - size.x, 4.0);
+        for (label, action) in [
+            ("+", Action::ZoomIn),
+            ("-", Action::ZoomOut),
+            ("Fit", Action::ZoomFit),
+        ] {
+            if ui
+                .put(Rect::from_min_size(at, size), egui::Button::new(label))
+                .clicked()
+            {
+                self.act(action);
+            }
+            at.y += size.y + 4.0;
+        }
+        if !hovered {
+            return;
+        }
+        let (pinch, scroll) = ui.input(|i| {
+            let wheel: f32 = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                    _ => None,
+                })
+                .sum();
+            (i.zoom_delta(), wheel)
+        });
+        if pinch != 1.0 {
+            self.view_zoom = (self.view_zoom * pinch).clamp(1.0, MAX_ZOOM);
+        } else if scroll > 0.0 {
+            self.act(Action::ZoomIn);
+        } else if scroll < 0.0 {
+            self.act(Action::ZoomOut);
         }
     }
 }
@@ -232,6 +295,14 @@ mod tests {
         assert_eq!(tall.screen(5.0, 25.0), rect().center());
     }
 
+    #[test]
+    fn zoom_centers_on_a_point() {
+        let t = Transform::around([3.0, -4.0], 40.0, rect());
+        assert_eq!(t.screen(3.0, -4.0), rect().center());
+        assert_eq!(t.screen(4.0, -4.0), rect().center() + egui::vec2(40.0, 0.0));
+        assert_eq!(t.screen(3.0, -3.0), rect().center() - egui::vec2(0.0, 40.0));
+    }
+
     fn pt(x: f32, line: u32, kind: Kind) -> PathPoint {
         PathPoint {
             pos: [x, 0.0, 0.0],
@@ -242,23 +313,24 @@ mod tests {
 
     #[test]
     fn decimation_keeps_ends_and_kind_changes() {
-        let t = Transform::fit([0.0, -1.0], [100.0, 1.0], rect());
         let mut path = vec![pt(0.0, 0, Kind::Jump)];
         for i in 1..=100 {
             path.push(pt(i as f32 * 0.01, 1, Kind::Cut));
         }
         path.push(pt(1.5, 2, Kind::Rapid));
         path.push(pt(1.51, 3, Kind::Cut));
-        let dots = decimate(&path, &t);
-        let kinds: Vec<_> = dots.iter().map(|d| d.kind).collect();
+        let coarse = decimate(&path, 0.4);
+        let kinds: Vec<_> = coarse.iter().map(|d| d.kind).collect();
         assert_eq!(kinds.first(), Some(&Kind::Jump));
-        assert_eq!(dots.last().unwrap().kind, Kind::Cut);
-        assert!(dots.len() < 10, "{}", dots.len());
-        let cut_end = dots
+        assert_eq!(coarse.last().unwrap().kind, Kind::Cut);
+        assert!(coarse.len() < 10, "{}", coarse.len());
+        let cut_end = coarse
             .iter()
             .rfind(|d| d.kind == Kind::Cut && d.line == 1)
             .unwrap();
-        assert_eq!(cut_end.pos, t.screen(1.0, 0.0));
+        assert_eq!(cut_end.pos, [1.0, 0.0]);
         assert!(kinds.contains(&Kind::Rapid));
+        let fine = decimate(&path, 0.005);
+        assert_eq!(fine.len(), path.len());
     }
 }

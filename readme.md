@@ -38,13 +38,16 @@ Settings (port, jog step sizes and feeds, start directory) are kept in
 | Run      | ; '                     | spindle override -10% / +10%            |
 | Run      | 1 2 3                   | rapid override 25 / 50 / 100%           |
 | Run      | \                       | reset all overrides                     |
-| View     | (Tab to reach it)       | top-down toolpath of the loaded file    |
+| View     | jog keys, 1-9, Shift    | jog as on the Jog screen                |
+| View     | ] [ \                   | zoom in, zoom out, fit the whole file   |
 | Device   | Up/Down, Enter, d       | select port, connect, close             |
 | dialogs  | Enter, Esc              | the choices named on the buttons        |
 
 The View screen draws the loaded file from above: rapids dim, cuts light,
 lines Grbl has already acknowledged green, the work origin as a yellow cross
-and the tool as a red marker (hollow when it is outside the drawing).
+and the tool as a red marker (hollow when it is outside the drawing). Zoomed
+in, the view stays centered on the tool; the buttons in its corner, the mouse
+wheel and a pinch zoom too.
 
 The Device screen lists serial ports as they appear and disappear, plus the
 simulator. While connecting it shows the phase and the last lines exchanged

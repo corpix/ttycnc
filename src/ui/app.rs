@@ -76,6 +76,7 @@ pub struct App {
     pub(super) job_started: Option<Instant>,
     pub(super) ctx_unfocus: bool,
     pub(super) view_cache: Option<super::view::ViewCache>,
+    pub(super) view_zoom: f32,
 }
 
 impl App {
@@ -128,6 +129,7 @@ impl App {
             job_started: None,
             ctx_unfocus: false,
             view_cache: None,
+            view_zoom: 1.0,
         }
     }
 
@@ -355,6 +357,9 @@ impl App {
                 }
             }
             Action::Disconnect => self.send(Command::Disconnect),
+            Action::ZoomIn => self.view_zoom = (self.view_zoom * 2.0).min(super::view::MAX_ZOOM),
+            Action::ZoomOut => self.view_zoom = (self.view_zoom / 2.0).max(1.0),
+            Action::ZoomFit => self.view_zoom = 1.0,
             Action::Confirm => match self.dialog.take() {
                 Some(Dialog::ConfirmStop) => self.send(Command::Stop),
                 Some(Dialog::ConfirmStart { .. }) => self.start(),
