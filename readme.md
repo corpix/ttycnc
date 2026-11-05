@@ -43,6 +43,7 @@ The keys you need most:
 | Esc                 | stop                                           |
 | [ ]                 | feed override on Run, zoom on View             |
 | t b l r i, v        | View from top, bottom, left, right, isometric; next view |
+| w a s d, c          | pan the View (or drag it), center on the spindle |
 
 Settings live in `~/.config/ttycnc/ttycnc.conf`.
 

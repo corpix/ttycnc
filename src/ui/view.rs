@@ -15,7 +15,71 @@ const DONE: Color32 = Color32::from_rgb(102, 187, 106);
 const ORIGIN: Color32 = Color32::from_rgb(255, 213, 79);
 const TOOL: Color32 = Color32::from_rgb(239, 83, 80);
 
-pub const MAX_ZOOM: f32 = 256.0;
+const MAX_ZOOM: f32 = 256.0;
+const MIN_ZOOM: f32 = 1.0 / 16.0;
+const PAN: f32 = 0.25;
+
+pub struct ViewState {
+    pub projection: Projection,
+    pub zoom: f32,
+    center: Option<[f32; 2]>,
+    recenter: bool,
+    fit_center: [f32; 2],
+    tool: Option<[f32; 2]>,
+    span: [f32; 2],
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            projection: Projection::Top,
+            zoom: 1.0,
+            center: None,
+            recenter: false,
+            fit_center: [0.0; 2],
+            tool: None,
+            span: [1.0; 2],
+        }
+    }
+}
+
+impl ViewState {
+    fn current_center(&self) -> [f32; 2] {
+        self.center.unwrap_or(self.fit_center)
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        let zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let f = zoom / self.zoom;
+        let c = self.current_center();
+        let a = self.tool.unwrap_or(c);
+        self.center = Some([a[0] + (c[0] - a[0]) / f, a[1] + (c[1] - a[1]) / f]);
+        self.zoom = zoom;
+    }
+
+    pub fn fit(&mut self) {
+        self.zoom = 1.0;
+        self.center = None;
+    }
+
+    pub fn pan(&mut self, right: f32, up: f32) {
+        let c = self.current_center();
+        self.center = Some([
+            c[0] + right * PAN * self.span[0],
+            c[1] + up * PAN * self.span[1],
+        ]);
+    }
+
+    pub fn center_on_tool(&mut self) {
+        self.recenter = true;
+    }
+
+    pub fn set_projection(&mut self, projection: Projection) {
+        self.projection = projection;
+        self.center = None;
+        self.recenter = self.zoom != 1.0;
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Projection {
@@ -281,18 +345,20 @@ impl App {
             .filter(|j| j.name == loaded.name && j.total == program.lines.len())
             .map(|j| j.acked as u32);
         let w = self.snap.wpos;
-        let zoom = self.view_zoom;
-        let projection = self.view_projection;
+        let projection = self.view.projection;
         let tool = w.map(|p| projection.project([p[0] as f32, p[1] as f32, p[2] as f32]));
+        let mut clicked = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(&loaded.name).strong());
-            ui.label(projection.name());
             if let Some(acked) = acked {
                 let total = program.lines.len().max(1) as f32;
                 ui.label(format!("{:.0}%", acked as f32 / total * 100.0));
             }
+            let zoom = self.view.zoom;
             if zoom > 1.0 {
                 ui.label(RichText::new(format!("x{zoom:.0}")).weak());
+            } else if zoom < 1.0 {
+                ui.label(RichText::new(format!("x1/{:.0}", 1.0 / zoom)).weak());
             }
             ui.label(
                 RichText::new(format!(
@@ -303,17 +369,52 @@ impl App {
                 ))
                 .monospace(),
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (label, action) in [
+                    (projection.name(), Action::NextProjection),
+                    ("Fit", Action::ZoomFit),
+                    ("-", Action::ZoomOut),
+                    ("+", Action::ZoomIn),
+                ] {
+                    let button = egui::Button::new(label).min_size(egui::vec2(28.0, 26.0));
+                    if ui.add(button).clicked() {
+                        clicked = Some(action);
+                    }
+                }
+            });
         });
+        if let Some(action) = clicked {
+            self.act(action);
+        }
 
-        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::drag());
         let rect = response.rect;
         let (min, max) = bounds(&program, projection);
         let fit = Transform::fit(min, max, rect);
-        let transform = if zoom > 1.0 {
-            let center = tool.unwrap_or([(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0]);
-            Transform::around(center, fit.scale * zoom, rect)
+        self.view.fit_center = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
+        self.view.tool = tool;
+        if std::mem::take(&mut self.view.recenter) {
+            self.view.center = if self.view.zoom == 1.0 && tool.is_none() {
+                None
+            } else {
+                tool.or(self.view.center)
+            };
+        }
+        let scale = fit.scale * self.view.zoom;
+        let drag = if response.drag_started() {
+            egui::Vec2::ZERO
         } else {
+            response.drag_delta()
+        };
+        if drag != egui::Vec2::ZERO {
+            let c = self.view.current_center();
+            self.view.center = Some([c[0] - drag.x / scale, c[1] + drag.y / scale]);
+        }
+        self.view.span = [rect.width() / scale, rect.height() / scale];
+        let transform = if self.view.center.is_none() && self.view.zoom == 1.0 {
             fit
+        } else {
+            Transform::around(self.view.current_center(), scale, rect)
         };
         let fresh = self.view_cache.as_ref().is_some_and(|c| {
             Arc::ptr_eq(&c.program, &program)
@@ -415,7 +516,9 @@ impl App {
         }
 
         self.view_cube(ui, rect);
-        self.zoom_controls(ui, rect, response.hovered());
+        if response.hovered() {
+            self.pinch_and_wheel(ui);
+        }
     }
 
     fn view_cube(&mut self, ui: &mut Ui, rect: Rect) {
@@ -424,7 +527,7 @@ impl App {
             rect.left_bottom() + egui::vec2(4.0, -4.0 - size),
             egui::vec2(size, size),
         );
-        let faces = cube(self.view_projection);
+        let faces = cube(self.view.projection);
         let extent = faces
             .iter()
             .flat_map(|f| f.corners)
@@ -470,26 +573,7 @@ impl App {
         }
     }
 
-    fn zoom_controls(&mut self, ui: &mut Ui, rect: Rect, hovered: bool) {
-        let size = egui::vec2(62.0, 30.0);
-        let mut at = rect.right_top() + egui::vec2(-4.0 - size.x, 4.0);
-        for (label, action) in [
-            ("+", Action::ZoomIn),
-            ("-", Action::ZoomOut),
-            ("Fit", Action::ZoomFit),
-            (self.view_projection.name(), Action::NextProjection),
-        ] {
-            if ui
-                .put(Rect::from_min_size(at, size), egui::Button::new(label))
-                .clicked()
-            {
-                self.act(action);
-            }
-            at.y += size.y + 4.0;
-        }
-        if !hovered {
-            return;
-        }
+    fn pinch_and_wheel(&mut self, ui: &mut Ui) {
         let (pinch, scroll) = ui.input(|i| {
             let wheel: f32 = i
                 .events
@@ -502,7 +586,7 @@ impl App {
             (i.zoom_delta(), wheel)
         });
         if pinch != 1.0 {
-            self.view_zoom = (self.view_zoom * pinch).clamp(1.0, MAX_ZOOM);
+            self.view.zoom_by(pinch);
         } else if scroll > 0.0 {
             self.act(Action::ZoomIn);
         } else if scroll < 0.0 {
@@ -578,6 +662,37 @@ mod tests {
                 .iter()
                 .all(|[u, v]| u.abs() == 1.0 && v.abs() == 1.0)
         );
+    }
+
+    #[test]
+    fn zoom_keeps_the_tool_in_place() {
+        let mut v = ViewState {
+            fit_center: [10.0, 10.0],
+            tool: Some([14.0, 10.0]),
+            ..ViewState::default()
+        };
+        v.zoom_by(2.0);
+        assert_eq!(v.zoom, 2.0);
+        assert_eq!(v.current_center(), [12.0, 10.0]);
+        v.zoom_by(1.0 / 64.0);
+        assert_eq!(v.zoom, MIN_ZOOM);
+        v.fit();
+        assert_eq!((v.zoom, v.center), (1.0, None));
+        v.tool = None;
+        v.zoom_by(4.0);
+        assert_eq!(v.current_center(), [10.0, 10.0]);
+    }
+
+    #[test]
+    fn pan_moves_a_quarter_of_the_view() {
+        let mut v = ViewState {
+            fit_center: [0.0, 0.0],
+            span: [40.0, 20.0],
+            ..ViewState::default()
+        };
+        v.pan(1.0, 0.0);
+        v.pan(0.0, -1.0);
+        assert_eq!(v.current_center(), [10.0, -5.0]);
     }
 
     #[test]

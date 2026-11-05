@@ -76,8 +76,7 @@ pub struct App {
     pub(super) job_started: Option<Instant>,
     pub(super) ctx_unfocus: bool,
     pub(super) view_cache: Option<super::view::ViewCache>,
-    pub(super) view_zoom: f32,
-    pub(super) view_projection: super::view::Projection,
+    pub(super) view: super::view::ViewState,
 }
 
 impl App {
@@ -130,8 +129,7 @@ impl App {
             job_started: None,
             ctx_unfocus: false,
             view_cache: None,
-            view_zoom: 1.0,
-            view_projection: super::view::Projection::Top,
+            view: super::view::ViewState::default(),
         }
     }
 
@@ -359,11 +357,13 @@ impl App {
                 }
             }
             Action::Disconnect => self.send(Command::Disconnect),
-            Action::ZoomIn => self.view_zoom = (self.view_zoom * 2.0).min(super::view::MAX_ZOOM),
-            Action::ZoomOut => self.view_zoom = (self.view_zoom / 2.0).max(1.0),
-            Action::ZoomFit => self.view_zoom = 1.0,
-            Action::Projection(p) => self.view_projection = p,
-            Action::NextProjection => self.view_projection = self.view_projection.next(),
+            Action::ZoomIn => self.view.zoom_by(2.0),
+            Action::ZoomOut => self.view.zoom_by(0.5),
+            Action::ZoomFit => self.view.fit(),
+            Action::Projection(p) => self.view.set_projection(p),
+            Action::NextProjection => self.view.set_projection(self.view.projection.next()),
+            Action::Pan { right, up } => self.view.pan(right as f32, up as f32),
+            Action::CenterOnTool => self.view.center_on_tool(),
             Action::Confirm => match self.dialog.take() {
                 Some(Dialog::ConfirmStop) => self.send(Command::Stop),
                 Some(Dialog::ConfirmStart { .. }) => self.start(),

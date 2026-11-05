@@ -73,6 +73,8 @@ pub enum Action {
     ZoomFit,
     Projection(Projection),
     NextProjection,
+    Pan { right: i8, up: i8 },
+    CenterOnTool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +229,11 @@ pub fn map(
                 (Key::R, _) => Some(Action::Projection(Projection::Right)),
                 (Key::I, _) => Some(Action::Projection(Projection::Iso)),
                 (Key::V, _) => Some(Action::NextProjection),
+                (Key::W, _) => Some(Action::Pan { right: 0, up: 1 }),
+                (Key::S, _) => Some(Action::Pan { right: 0, up: -1 }),
+                (Key::A, _) => Some(Action::Pan { right: -1, up: 0 }),
+                (Key::D, _) => Some(Action::Pan { right: 1, up: 0 }),
+                (Key::C, _) => Some(Action::CenterOnTool),
                 _ => None,
             }
         }
@@ -382,6 +389,23 @@ mod tests {
         assert_eq!(
             map(Context::Screen(Screen::Jog), Key::R, NONE, true, false),
             Some(Action::Reset)
+        );
+    }
+
+    #[test]
+    fn view_pans() {
+        let view = Context::Screen(Screen::View);
+        assert_eq!(
+            map(view, Key::A, NONE, true, false),
+            Some(Action::Pan { right: -1, up: 0 })
+        );
+        assert_eq!(
+            map(view, Key::W, NONE, true, true),
+            Some(Action::Pan { right: 0, up: 1 })
+        );
+        assert_eq!(
+            map(view, Key::C, NONE, true, false),
+            Some(Action::CenterOnTool)
         );
     }
 
