@@ -16,6 +16,7 @@ const BANNER_WAIT: Duration = Duration::from_millis(2500);
 const STATUS_LOST: Duration = Duration::from_secs(2);
 const BANNER_LOST: Duration = Duration::from_secs(5);
 const RECONNECT: Duration = Duration::from_secs(2);
+const TRAFFIC: usize = 10;
 const STALL_FIRST: Duration = Duration::from_secs(3);
 const STALL_AGAIN: Duration = Duration::from_secs(10);
 const JOG_SLICE: f64 = 0.15;
@@ -125,6 +126,7 @@ pub struct Snapshot {
     pub in_flight: usize,
     pub settings: BTreeMap<u16, String>,
     pub rates: Rates,
+    pub traffic: Vec<String>,
 }
 
 impl Snapshot {
@@ -161,6 +163,16 @@ struct Conn {
     last_poll: Instant,
     last_status: Instant,
     version: String,
+    traffic: VecDeque<String>,
+}
+
+impl Conn {
+    fn note(&mut self, line: String) {
+        if self.traffic.len() == TRAFFIC {
+            self.traffic.pop_front();
+        }
+        self.traffic.push_back(line);
+    }
 }
 
 pub struct Handle {
@@ -307,7 +319,20 @@ impl Engine {
     fn connect(&mut self, path: &str) {
         self.last_attempt = Some(Instant::now());
         match port::open(path) {
-            Ok(port) => self.attach(path, port),
+            Ok(port) => {
+                self.attach(path, port);
+                let others = port::holders(path);
+                if !others.is_empty() {
+                    let warning = format!(
+                        "{path} is also open in {}; it may take the replies",
+                        others.join(", ")
+                    );
+                    if let Some(conn) = self.conn.as_mut() {
+                        conn.note(format!("! {warning}"));
+                    }
+                    self.emit(Event::Notice(warning));
+                }
+            }
             Err(err) => {
                 log::warn!("open {path}: {err}");
             }
@@ -328,6 +353,7 @@ impl Engine {
             last_poll: now,
             last_status: now,
             version: String::new(),
+            traffic: VecDeque::new(),
         });
     }
 
@@ -646,6 +672,12 @@ impl Engine {
             Some(d) => d.parse(line),
             None => dialect::Grbl11.parse(line),
         };
+        if let Some(conn) = self.conn.as_mut()
+            && (conn.link != Link::Ready || !matches!(message, Message::Status(_)))
+            && !line.is_empty()
+        {
+            conn.note(format!("< {line}"));
+        }
         if self.dialect.is_none()
             && let Message::Status(_) = message
         {
@@ -871,6 +903,7 @@ impl Engine {
         match conn.link {
             Link::Opening if now - conn.opened > BANNER_WAIT && self.dialect.is_none() => {
                 log::info!("no banner, probing with a status request");
+                conn.note("> ? (no banner yet)".into());
                 if conn.port.write_all(b"?").is_err() {
                     return self.lost("write failed".into());
                 }
@@ -1022,6 +1055,9 @@ impl Engine {
                 .dialect()
                 .map(|d| d.rates(&self.settings))
                 .unwrap_or_default(),
+            traffic: conn
+                .map(|c| c.traffic.iter().cloned().collect())
+                .unwrap_or_default(),
         };
         if snapshot != self.published {
             *self.shared.lock().unwrap() = snapshot.clone();
@@ -1033,6 +1069,9 @@ impl Engine {
 
 fn send(conn: &mut Conn, line: &str, sync: bool, tag: Tag) -> io::Result<()> {
     log::trace!("> {line}");
+    if !matches!(tag, Tag::Job(_)) {
+        conn.note(format!("> {line}"));
+    }
     let mut bytes = Vec::with_capacity(line.len() + 1);
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');

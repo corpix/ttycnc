@@ -8,7 +8,7 @@ pub enum Screen {
     Files,
     Run,
     View,
-    Setup,
+    Device,
 }
 
 impl Screen {
@@ -17,7 +17,7 @@ impl Screen {
         Screen::Files,
         Screen::Run,
         Screen::View,
-        Screen::Setup,
+        Screen::Device,
     ];
 
     pub fn title(self) -> &'static str {
@@ -26,7 +26,7 @@ impl Screen {
             Self::Files => "Files",
             Self::Run => "Run",
             Self::View => "View",
-            Self::Setup => "Setup",
+            Self::Device => "Device",
         }
     }
 
@@ -65,7 +65,6 @@ pub enum Action {
     Back,
     Connect,
     Disconnect,
-    Rescan,
     Confirm,
     Cancel,
 }
@@ -203,12 +202,11 @@ pub fn map(
             _ => None,
         },
         Screen::View => None,
-        Screen::Setup => match key {
+        Screen::Device => match key {
             Key::ArrowUp => Some(Action::Up),
             Key::ArrowDown => Some(Action::Down),
             Key::Enter => Some(Action::Connect),
             Key::D => Some(Action::Disconnect),
-            Key::R => Some(Action::Rescan),
             _ => None,
         },
     }
@@ -307,8 +305,8 @@ mod tests {
     #[test]
     fn screens_cycle() {
         assert_eq!(Screen::Jog.next(1), Screen::Files);
-        assert_eq!(Screen::Jog.next(-1), Screen::Setup);
-        assert_eq!(Screen::Setup.next(1), Screen::Jog);
+        assert_eq!(Screen::Jog.next(-1), Screen::Device);
+        assert_eq!(Screen::Device.next(1), Screen::Jog);
         assert_eq!(Screen::Run.next(1), Screen::View);
     }
 }

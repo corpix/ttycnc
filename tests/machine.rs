@@ -17,7 +17,7 @@ impl Rig {
         let sim = Sim::new(options);
         let handle = Handle::spawn(|| {});
         handle.send(Command::Attach {
-            name: "sim".into(),
+            name: "Simulator".into(),
             device: Device(Box::new(sim.device())),
         });
         let mut rig = Self {
@@ -406,4 +406,17 @@ fn stalled_stop_asks_and_resets_on_request() {
     rig.idle();
     let stats = rig.sim.stats();
     assert_eq!((stats.holds, stats.resets), (1, 1));
+}
+
+#[test]
+fn connects_when_homing_locks_the_controller() {
+    let mut rig = Rig::new(Options {
+        scale: 20.0,
+        homing: true,
+        ..Options::default()
+    });
+    let s = rig.wait(Duration::from_secs(5), |s, _| {
+        s.state() == Some(&State::Alarm)
+    });
+    assert_eq!(s.link, Link::Ready);
 }

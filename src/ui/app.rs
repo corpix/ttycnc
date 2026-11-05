@@ -14,6 +14,7 @@ use crate::machine::{Command, Event, Handle, Link, RunView, Snapshot, port};
 
 const HOLD_TO_JOG: Duration = Duration::from_millis(400);
 const NOTICE: Duration = Duration::from_secs(6);
+const SCAN: Duration = Duration::from_secs(1);
 
 pub struct Loaded {
     pub name: String,
@@ -48,7 +49,7 @@ pub struct TouchJog {
     pub continuous: bool,
 }
 
-pub struct SetupForm {
+pub struct DeviceForm {
     pub steps: String,
     pub feed: String,
     pub z_feed: String,
@@ -70,7 +71,8 @@ pub struct App {
     pub(super) touch: Option<TouchJog>,
     pub(super) ports: Vec<String>,
     pub(super) port: usize,
-    pub(super) setup: SetupForm,
+    pub(super) device: DeviceForm,
+    pub(super) scanned: Instant,
     pub(super) job_started: Option<Instant>,
     pub(super) ctx_unfocus: bool,
     pub(super) view_cache: Option<super::view::ViewCache>,
@@ -95,7 +97,7 @@ impl App {
             .as_ref()
             .and_then(|w| ports.iter().position(|p| p == w))
             .unwrap_or(0);
-        let setup = SetupForm {
+        let device = DeviceForm {
             steps: config
                 .steps
                 .iter()
@@ -121,7 +123,8 @@ impl App {
             touch: None,
             ports,
             port,
-            setup,
+            device,
+            scanned: Instant::now(),
             job_started: None,
             ctx_unfocus: false,
             view_cache: None,
@@ -352,10 +355,6 @@ impl App {
                 }
             }
             Action::Disconnect => self.send(Command::Disconnect),
-            Action::Rescan => {
-                self.ports = port::candidates();
-                self.port = self.port.min(self.ports.len().saturating_sub(1));
-            }
             Action::Confirm => match self.dialog.take() {
                 Some(Dialog::ConfirmStop) => self.send(Command::Stop),
                 Some(Dialog::ConfirmStart { .. }) => self.start(),
@@ -369,6 +368,21 @@ impl App {
                     self.ctx_unfocus = true;
                 }
             },
+        }
+    }
+
+    fn scan(&mut self) {
+        if self.scanned.elapsed() < SCAN {
+            return;
+        }
+        self.scanned = Instant::now();
+        let selected = self.ports.get(self.port).cloned();
+        let ports = port::candidates();
+        if ports != self.ports {
+            self.port = selected
+                .and_then(|s| ports.iter().position(|p| *p == s))
+                .unwrap_or(0);
+            self.ports = ports;
         }
     }
 
@@ -393,7 +407,7 @@ impl App {
     fn list_move(&mut self, delta: isize) {
         match self.screen {
             Screen::Files => self.browser.move_by(delta),
-            Screen::Setup if !self.ports.is_empty() => {
+            Screen::Device if !self.ports.is_empty() => {
                 let last = self.ports.len() as isize - 1;
                 self.port = (self.port as isize + delta).clamp(0, last) as usize;
             }
@@ -469,6 +483,10 @@ impl super::gl::App for App {
             ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
         }
         self.keyboard(&ctx);
+        if self.screen == Screen::Device {
+            self.scan();
+            ctx.request_repaint_after(SCAN);
+        }
 
         egui::Panel::top("status")
             .exact_size(28.0)
@@ -481,7 +499,7 @@ impl super::gl::App for App {
             Screen::Files => self.files_screen(ui),
             Screen::Run => self.run_screen(ui),
             Screen::View => self.view_screen(ui),
-            Screen::Setup => self.setup_screen(ui),
+            Screen::Device => self.device_screen(ui),
         });
         self.dialogs(&ctx);
 

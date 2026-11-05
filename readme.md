@@ -10,12 +10,12 @@ the keyboard; touch works too.
 ```console
 $ ttycnc                      # connects to the only /dev/ttyUSB* or /dev/ttyACM*
 $ ttycnc --port /dev/ttyUSB0 --dir ~/gcode
-$ ttycnc --port sim           # simulated Grbl, no machine needed
+$ ttycnc --port Simulator     # simulated Grbl, no machine needed
 $ ttycnc --windowed           # not fullscreen, for development
 ```
 
 Settings (port, jog step sizes and feeds, start directory) are kept in
-`$XDG_CONFIG_HOME/ttycnc/ttycnc.conf` and can be changed on the Setup screen.
+`$XDG_CONFIG_HOME/ttycnc/ttycnc.conf` and can be changed on the Device screen.
 
 ## keys
 
@@ -39,12 +39,16 @@ Settings (port, jog step sizes and feeds, start directory) are kept in
 | Run      | 1 2 3                   | rapid override 25 / 50 / 100%           |
 | Run      | \                       | reset all overrides                     |
 | View     | (Tab to reach it)       | top-down toolpath of the loaded file    |
-| Setup    | Up/Down, Enter, d, r    | select port, connect, close, rescan     |
+| Device   | Up/Down, Enter, d       | select port, connect, close             |
 | dialogs  | Enter, Esc              | the choices named on the buttons        |
 
 The View screen draws the loaded file from above: rapids dim, cuts light,
 lines Grbl has already acknowledged green, the work origin as a yellow cross
 and the tool as a red marker (hollow when it is outside the drawing).
+
+The Device screen lists serial ports as they appear and disappear, plus the
+simulator. While connecting it shows the phase and the last lines exchanged
+with the controller, and warns when another program has the port open.
 
 On the touch pad, a tap jogs one step and holding a direction for 0.4 s jogs
 until it is released.
@@ -77,5 +81,5 @@ without a screen:
 ```console
 $ Xvfb :91 -screen 0 480x272x24 &
 $ DISPLAY=:91 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe \
-    MESA_GLES_VERSION_OVERRIDE=2.0 cargo run -- --port sim
+    MESA_GLES_VERSION_OVERRIDE=2.0 cargo run -- --port Simulator
 ```
