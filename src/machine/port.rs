@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::Duration;
 
 use crate::sim;
@@ -32,6 +33,14 @@ pub fn candidates() -> Vec<String> {
     found.sort();
     found.push(SIM.into());
     found
+}
+
+fn keep_dtr(fd: BorrowedFd<'_>) -> io::Result<()> {
+    use rustix::termios::{ControlModes, OptionalActions, tcgetattr, tcsetattr};
+    let mut termios = tcgetattr(fd)?;
+    termios.control_modes.remove(ControlModes::HUPCL);
+    tcsetattr(fd, OptionalActions::Now, &termios)?;
+    Ok(())
 }
 
 pub fn holders(path: &str) -> Vec<String> {
@@ -68,14 +77,35 @@ pub fn open(path: &str) -> io::Result<Box<dyn Port>> {
     }
     let port = serialport::new(path, BAUD)
         .timeout(Duration::from_millis(5))
-        .open()
+        .open_native()
         .map_err(io::Error::from)?;
+    keep_dtr(unsafe { BorrowedFd::borrow_raw(port.as_raw_fd()) })?;
     Ok(Box::new(port))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_ports_keep_dtr_after_close() {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        use rustix::termios::{ControlModes, tcgetattr};
+
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let path = ptsname(&master, Vec::new()).unwrap().into_string().unwrap();
+        let held = std::fs::File::open(&path).unwrap();
+        let port = open(&path).unwrap();
+        assert!(
+            !tcgetattr(&held)
+                .unwrap()
+                .control_modes
+                .contains(ControlModes::HUPCL)
+        );
+        drop(port);
+    }
 
     #[test]
     fn finds_other_processes_holding_a_file() {
