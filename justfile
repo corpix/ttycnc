@@ -32,3 +32,6 @@ test:
   cargo test
 
 check: lint test
+
+sim link="/tmp/ttycnc-grbl" *args:
+  cargo run --example fakegrbl -- {{link}} {{args}}
