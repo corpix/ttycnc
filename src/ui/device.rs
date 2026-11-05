@@ -3,6 +3,7 @@ use egui::{RichText, Ui};
 use super::app::App;
 use super::keys::Action;
 use crate::config::parse_steps;
+use crate::dialect::State;
 use crate::machine::Link;
 
 impl App {
@@ -38,6 +39,10 @@ impl App {
                 let phase = match self.snap.link {
                     Link::Ready => format!("{} on {}", self.snap.version, self.snap.port),
                     Link::Offline => "not connected".into(),
+                    _ if matches!(self.snap.state(), Some(State::Home)) => format!(
+                        "{}: controller is homing; settings are read when it finishes",
+                        self.snap.port
+                    ),
                     Link::Opening => format!("{}: waiting for Grbl to start", self.snap.port),
                     Link::Syncing => format!("{}: reading settings", self.snap.port),
                 };

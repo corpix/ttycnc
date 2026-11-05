@@ -61,7 +61,7 @@ pub fn dro() -> TextStyle {
 }
 
 pub fn state_label(snapshot: &Snapshot) -> (String, Color32) {
-    if snapshot.link != Link::Ready {
+    if snapshot.link != Link::Ready && snapshot.status.is_none() {
         let text = match snapshot.link {
             Link::Offline => "Offline",
             Link::Opening => "Opening",
@@ -129,6 +129,17 @@ mod tests {
             ];
             assert!(radii.iter().all(|r| *r == CornerRadius::ZERO));
         }
+    }
+
+    #[test]
+    fn state_shows_while_connecting() {
+        let mut snap = Snapshot {
+            link: Link::Syncing,
+            ..Snapshot::default()
+        };
+        assert_eq!(state_label(&snap).0, "Syncing");
+        snap.status = Some(crate::dialect::Status::new(State::Home));
+        assert_eq!(state_label(&snap).0, "Home");
     }
 
     #[test]
