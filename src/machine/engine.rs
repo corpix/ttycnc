@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use super::port::{self, Device, Port};
 use super::queue::Queue;
 use super::run::{HoldReason, Job, Run, StopPhase};
-use crate::dialect::{self, Detected, Dialect, Message, Overrides, Realtime, State, Status};
+use crate::dialect::{
+    self, Detected, Dialect, Message, Overrides, Realtime, SpindleState, State, Status,
+};
 use crate::gcode::{Program, Rates};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -67,6 +69,7 @@ pub enum Command {
     Unlock,
     Reset,
     CheckMode,
+    ToggleSpindle,
     Start {
         name: String,
         program: Arc<Program>,
@@ -521,6 +524,7 @@ impl Engine {
                     | Command::SetZero(_)
                     | Command::Home
                     | Command::CheckMode
+                    | Command::ToggleSpindle
                     | Command::Resume
             )
         {
@@ -551,6 +555,7 @@ impl Engine {
                     | Command::Home
                     | Command::Unlock
                     | Command::CheckMode
+                    | Command::ToggleSpindle
             )
         {
             if let Command::Send { id, .. } = command {
@@ -719,6 +724,26 @@ impl Engine {
                 if let Some(line) = self.dialect().map(|d| d.check_mode().to_string()) {
                     self.queue_line(line, Tag::System);
                 }
+            }
+            Command::ToggleSpindle => {
+                if !self.ready()
+                    || !self.run.is_idle()
+                    || self.state() != Some(&State::Idle)
+                    || self.jog.is_some()
+                    || self
+                        .conn
+                        .as_ref()
+                        .is_some_and(|c| !c.outbox.is_empty() || !c.queue.is_empty())
+                {
+                    return self
+                        .reject("spindle toggle needs an idle machine with no pending commands");
+                }
+                let line = match self.status.as_ref().and_then(|s| s.spindle_state.as_ref()) {
+                    Some(SpindleState::Off) => "M3",
+                    Some(SpindleState::Clockwise | SpindleState::Counterclockwise) => "M5",
+                    None => return self.reject("spindle state is not available yet"),
+                };
+                self.queue_line(line.into(), Tag::System);
             }
             Command::Reset => self.safe_reset(),
             Command::Start { name, program } => self.start(name, program),
@@ -1017,6 +1042,9 @@ impl Engine {
     }
 
     fn banner(&mut self, name: &str, version: &str) {
+        if let Some(status) = self.status.as_mut() {
+            status.spindle_state = None;
+        }
         self.parser_state = None;
         self.validate_controller();
         self.cancel_macro();
@@ -1173,9 +1201,12 @@ impl Engine {
         self.emit(Event::Alarm { code, text });
     }
 
-    fn status(&mut self, status: Status) {
+    fn status(&mut self, mut status: Status) {
         self.status_sequence = self.status_sequence.wrapping_add(1);
         let before = self.status.as_ref();
+        if status.spindle_state.is_none() {
+            status.spindle_state = before.and_then(|s| s.spindle_state.clone());
+        }
         if before.map(|s| &s.state) != Some(&status.state) {
             self.emit(Event::StateChanged {
                 before: before.map(|s| s.state.clone()),

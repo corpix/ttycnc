@@ -48,6 +48,13 @@ impl Default for Overrides {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum SpindleState {
+    Off,
+    Clockwise,
+    Counterclockwise,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub state: State,
     pub mpos: Option<[f64; 3]>,
@@ -55,6 +62,7 @@ pub struct Status {
     pub wco: Option<[f64; 3]>,
     pub feed: Option<f64>,
     pub spindle: Option<f64>,
+    pub spindle_state: Option<SpindleState>,
     pub planner_free: Option<u16>,
     pub rx_free: Option<u16>,
     pub overrides: Option<Overrides>,
@@ -71,6 +79,7 @@ impl Status {
             wco: None,
             feed: None,
             spindle: None,
+            spindle_state: None,
             planner_free: None,
             rx_free: None,
             overrides: None,

@@ -64,6 +64,7 @@ pub enum Action {
     Start,
     Override(Realtime),
     OverridesReset,
+    ToggleSpindle,
     Up,
     Down,
     PageUp,
@@ -220,6 +221,7 @@ pub fn map(
             _ => None,
         },
         Screen::Run => match key {
+            Key::P if !repeat => Some(Action::ToggleSpindle),
             Key::Enter | Key::S => Some(Action::Start),
             Key::OpenBracket => Some(Action::Override(Realtime::FeedMinus10)),
             Key::CloseBracket => Some(Action::Override(Realtime::FeedPlus10)),
@@ -341,6 +343,11 @@ mod tests {
     #[test]
     fn run_and_files_keys() {
         let run = Context::Screen(Screen::Run);
+        assert_eq!(
+            map(run, Key::P, NONE, true, false),
+            Some(Action::ToggleSpindle)
+        );
+        assert_eq!(map(run, Key::P, NONE, true, true), None);
         assert_eq!(map(run, Key::Enter, NONE, true, false), Some(Action::Start));
         assert_eq!(
             map(run, Key::CloseBracket, NONE, true, false),

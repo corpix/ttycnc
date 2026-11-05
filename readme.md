@@ -29,7 +29,7 @@ then reconnect. ttycnc does not change controller settings automatically.
 | ![Jog](doc/screenshots/jog.png) | ![Files](doc/screenshots/files.png) |
 | **Jog**: position, step size, jog pad, home, unlock, work zero. | **Files**: pick a file, see its size, run time and anything Grbl would reject. |
 | ![Run](doc/screenshots/run.png) | ![View](doc/screenshots/view.png) |
-| **Run**: progress, time left, hold, stop, feed and spindle overrides. | **View**: the toolpath from the top, a side or in isometric, what is already cut, where the tool is. |
+| **Run**: progress, time left, hold, stop, spindle toggle and overrides. | **View**: the toolpath from the top, a side or in isometric, what is already cut, where the tool is. |
 | ![Macros](doc/screenshots/macros.png) | ![Device](doc/screenshots/device.png) |
 | **Macros**: built-in and custom machine routines. | **Device**: serial connection and jog settings. |
 
@@ -63,10 +63,16 @@ The keys you need most:
 | Space               | feed hold / resume                             |
 | Esc                 | stop                                           |
 | [ ]                 | feed override on Run, zoom on View             |
+| p                   | toggle spindle on Run while idle (current speed) |
 | t b l r i, v        | View from top, bottom, left, right, isometric; next view |
 | w a s d, c          | pan the View (or drag it), center on the spindle |
 
 Settings live in `~/.config/ttycnc/ttycnc.conf`.
+
+The spindle button shows Grbl's reported Off/CW/CCW state. While idle, it
+toggles M3/M5 using the controller's current S speed; it is disabled during
+jobs and macros. Files without M3/M4 show a warning so you can add a spindle
+start and speed or start it manually.
 
 ## How it treats the machine
 

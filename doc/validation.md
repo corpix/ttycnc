@@ -1,7 +1,7 @@
 # Validation
 
-`validation::Validator` runs independent `Rule` implementations over three
-input types: parsed G-code blocks, individual commands, and controller settings
+`validation::Validator` runs independent `Rule` implementations over four
+input types: parsed G-code blocks, complete programs, individual commands, and controller settings
 plus parser state. Each rule returns `Finding` values with a severity and a
 blocking flag. `Validator::add` registers another rule without changing the UI
 or machine engine.
@@ -20,6 +20,10 @@ result gates motion and the publication of position/feed readouts.
 
 ## Existing checks
 
+- `SpindleStart` warns when a nonempty program has no M3 or M4 before its
+  first M2/M30 end command. Comments do not count. This advisory does not block
+  starting a program or change the spindle; add a spindle start and speed or
+  start it manually. It does not check spindle speed or later spindle stops.
 - The lexer checks words, numeric syntax and comments and normalizes lines.
 - The Grbl dialect checks supported letters, G/M codes and controller line
   length. These describe what Grbl supports, independently of application

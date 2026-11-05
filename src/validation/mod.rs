@@ -1,15 +1,18 @@
 mod metric;
+mod spindle;
 
 use std::collections::BTreeMap;
 
 use crate::gcode::{Block, Issue, Program, Severity, parse};
 
 pub use metric::MetricOnly;
+pub use spindle::SpindleStart;
 
 #[derive(Clone, Copy)]
 pub enum Input<'a> {
     Block(&'a Block),
     Command(&'a str),
+    Program(&'a Program),
     Controller {
         settings: &'a BTreeMap<u16, String>,
         parser_state: Option<&'a str>,
@@ -52,7 +55,11 @@ pub struct Validator {
 impl Default for Validator {
     fn default() -> Self {
         Self {
-            rules: vec![Box::new(SingleLine), Box::new(MetricOnly)],
+            rules: vec![
+                Box::new(SingleLine),
+                Box::new(MetricOnly),
+                Box::new(SpindleStart),
+            ],
         }
     }
 }
@@ -111,6 +118,18 @@ impl Validator {
     pub fn program(&self, program: &Program) -> Option<Issue> {
         if let Some(issue) = program.blocking_issue() {
             return Some(issue.clone());
+        }
+        if let Some(f) = self
+            .check(Input::Program(program))
+            .into_iter()
+            .find(|f| f.blocking)
+        {
+            return Some(Issue {
+                source: program.lines.first().map_or(1, |line| line.source),
+                severity: f.severity,
+                blocking: f.blocking,
+                message: f.message,
+            });
         }
         program.lines.iter().find_map(|line| {
             self.command(&line.text)

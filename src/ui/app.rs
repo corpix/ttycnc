@@ -350,6 +350,7 @@ impl App {
                 }
             }
             Action::Override(r) => self.send(Command::Override(r)),
+            Action::ToggleSpindle => self.send(Command::ToggleSpindle),
             Action::OverridesReset => {
                 for r in [
                     Realtime::FeedReset,

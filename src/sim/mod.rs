@@ -119,6 +119,8 @@ pub(crate) struct Machine {
     feed_ov: u16,
     rapid_ov: u16,
     spindle_ov: u16,
+    spindle_mode: u8,
+    spindle_speed: f64,
     stats: Stats,
 }
 
@@ -203,6 +205,8 @@ impl Machine {
             feed_ov: 100,
             rapid_ov: 100,
             spindle_ov: 100,
+            spindle_mode: 5,
+            spindle_speed: 0.0,
             stats: Stats::default(),
         };
         m.banner();
@@ -262,7 +266,12 @@ impl Machine {
                 RX_SIZE - self.rx.len().min(RX_SIZE)
             ));
         }
-        fields.push(format!("FS:{:.0},0", self.speed * 60.0));
+        let rpm = if self.spindle_mode == 5 {
+            0.0
+        } else {
+            self.spindle_speed * f64::from(self.spindle_ov) / 100.0
+        };
+        fields.push(format!("FS:{:.0},{rpm:.0}", self.speed * 60.0));
         if self.touching() {
             fields.push("Pn:P".into());
         }
@@ -279,6 +288,11 @@ impl Machine {
                 self.feed_ov, self.rapid_ov, self.spindle_ov
             ));
             self.ov_changed = false;
+            match self.spindle_mode {
+                3 => fields.push("A:S".into()),
+                4 => fields.push("A:C".into()),
+                _ => {}
+            }
         }
         let line = format!("<{}>", fields.join("|"));
         self.say(&line);
@@ -304,6 +318,9 @@ impl Machine {
         self.feed_ov = 100;
         self.rapid_ov = 100;
         self.spindle_ov = 100;
+        self.spindle_mode = 5;
+        self.spindle_speed = 0.0;
+        self.ov_changed = true;
         self.banner();
     }
 
@@ -335,6 +352,9 @@ impl Machine {
             || line.contains("G4")
             || line.contains("G10")
             || line.contains("G38")
+            || words(line).iter().any(|(letter, value)| {
+                *letter == 'M' && matches!(*value, 2.0 | 3.0 | 4.0 | 5.0 | 30.0)
+            })
     }
 
     fn execute(&mut self, line: &str) -> Result<(), u16> {
@@ -377,6 +397,20 @@ impl Machine {
         }
         if let Some(f) = get(&ws, 'F') {
             self.feed = f * if self.inches { 25.4 } else { 1.0 };
+        }
+        if !self.check {
+            if let Some(speed) = get(&ws, 'S') {
+                self.spindle_speed = speed;
+            }
+            if let Some(mode) = get(&ws, 'M') {
+                match mode {
+                    3.0 => self.spindle_mode = 3,
+                    4.0 => self.spindle_mode = 4,
+                    2.0 | 5.0 | 30.0 => self.spindle_mode = 5,
+                    _ => {}
+                }
+                self.ov_changed = true;
+            }
         }
         if has_g(&ws, 10.0) {
             if get(&ws, 'L') != Some(20.0) {
@@ -474,10 +508,12 @@ impl Machine {
             }
             "G" => {
                 let line = format!(
-                    "[GC:G0 G54 G17 {} {} G94 M5 M9 T0 F{:.0} S0]",
+                    "[GC:G0 G54 G17 {} {} G94 M{} M9 T0 F{:.0} S{:.0}]",
                     if self.inches { "G20" } else { "G21" },
                     if self.absolute { "G90" } else { "G91" },
-                    self.feed
+                    self.spindle_mode,
+                    self.feed,
+                    self.spindle_speed
                 );
                 self.say(&line);
                 Ok(())

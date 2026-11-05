@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use super::{Dialect, Message, Overrides, Realtime, State, Status, StopSequence, codes};
+use super::{
+    Dialect, Message, Overrides, Realtime, SpindleState, State, Status, StopSequence, codes,
+};
 use crate::gcode::{Block, Rates, Severity};
 
 pub struct Grbl11;
@@ -81,9 +83,21 @@ fn status(body: &str) -> Option<Status> {
                 });
             }
             "Pn" => status.pins = value.to_string(),
+            "A" => {
+                status.spindle_state = Some(if value.contains('S') {
+                    SpindleState::Clockwise
+                } else if value.contains('C') {
+                    SpindleState::Counterclockwise
+                } else {
+                    SpindleState::Off
+                });
+            }
             "Ln" => status.line = value.parse().ok(),
             _ => {}
         }
+    }
+    if status.overrides.is_some() && status.spindle_state.is_none() {
+        status.spindle_state = Some(SpindleState::Off);
     }
     Some(status)
 }
@@ -303,6 +317,22 @@ mod tests {
         match Grbl11.parse(line) {
             Message::Status(s) => s,
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn spindle_state_uses_accessories_instead_of_programmed_speed() {
+        for (fields, expected) in [
+            ("FS:0,8000", None),
+            ("FS:0,8000|Ov:100,100,100", Some(SpindleState::Off)),
+            ("FS:0,0|Ov:100,100,100|A:S", Some(SpindleState::Clockwise)),
+            ("A:FC|Ov:100,100,100", Some(SpindleState::Counterclockwise)),
+            ("Ov:100,100,100|A:FM", Some(SpindleState::Off)),
+        ] {
+            assert_eq!(
+                st(&format!("<Idle|MPos:0,0,0|{fields}>")).spindle_state,
+                expected
+            );
         }
     }
 

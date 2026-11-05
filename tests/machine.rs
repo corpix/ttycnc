@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ttycnc::dialect::{Dialect, Grbl11, State};
+use ttycnc::dialect::{Dialect, Grbl11, SpindleState, State};
 use ttycnc::gcode::{Program, Rates};
 use ttycnc::machine::{Command, Device, Event, Handle, Link, RunView, Snapshot};
 use ttycnc::sim::{Options, Sim, SimEvent, Stats};
@@ -10,6 +10,140 @@ struct Rig {
     sim: Sim,
     handle: Handle,
     events: Vec<Event>,
+}
+
+#[test]
+fn spindle_toggle_reports_state_and_retains_speed() {
+    let mut rig = Rig::fast();
+    rig.wait(Duration::from_secs(3), |s, _| {
+        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
+    });
+    rig.handle.send(Command::Send {
+        id: 90,
+        line: "S8000".into(),
+    });
+    rig.wait(Duration::from_secs(3), |_, events| {
+        events.iter().any(|e| {
+            matches!(
+                e,
+                Event::LineDone {
+                    id: 90,
+                    error: None
+                }
+            )
+        })
+    });
+    rig.handle.send(Command::ToggleSpindle);
+    let on = rig.wait(Duration::from_secs(3), |s, _| {
+        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Clockwise)
+    });
+    assert_eq!(on.status.unwrap().spindle, Some(8000.0));
+    let seq = on.status_sequence;
+    rig.wait(Duration::from_secs(1), |s, _| s.status_sequence > seq + 1);
+    assert_eq!(
+        rig.handle.snapshot().status.unwrap().spindle_state,
+        Some(SpindleState::Clockwise)
+    );
+    rig.handle.send(Command::ToggleSpindle);
+    rig.wait(Duration::from_secs(3), |s, _| {
+        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
+    });
+    rig.handle.send(Command::Send {
+        id: 91,
+        line: "M4".into(),
+    });
+    rig.wait(Duration::from_secs(3), |s, _| {
+        s.status.as_ref().and_then(|s| s.spindle_state.as_ref())
+            == Some(&SpindleState::Counterclockwise)
+    });
+    rig.handle.send(Command::ToggleSpindle);
+    rig.wait(Duration::from_secs(3), |s, _| {
+        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
+    });
+    rig.handle.send(Command::ToggleSpindle);
+    let on = rig.wait(Duration::from_secs(3), |s, _| {
+        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Clockwise)
+    });
+    assert_eq!(on.status.unwrap().spindle, Some(8000.0));
+    let lines: Vec<_> = rig
+        .sim
+        .stats()
+        .events
+        .into_iter()
+        .filter_map(|e| {
+            if let SimEvent::Line(line) = e {
+                Some(line)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(lines.iter().filter(|l| l.as_str() == "M3").count() >= 2);
+    assert_eq!(lines.iter().filter(|l| l.as_str() == "M5").count(), 2);
+    rig.handle.send(Command::Reset);
+    rig.wait(Duration::from_secs(3), |s, _| {
+        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
+    });
+}
+
+#[test]
+fn spindle_toggle_is_refused_during_jobs_macros_and_invalid_controller_modes() {
+    let mut rig = Rig::fast();
+    let program = Arc::new(Program::parse("G21\nG4 P100", &Rates::default(), &|_| {
+        Vec::new()
+    }));
+    rig.start("busy", &program);
+    rig.wait(Duration::from_secs(3), |s, _| s.run == RunView::Running);
+    rig.handle.send(Command::ToggleSpindle);
+    rig.wait(Duration::from_secs(3), |_, e| {
+        e.iter()
+            .any(|e| matches!(e, Event::Rejected(t) if t.contains("spindle toggle")))
+    });
+    assert!(
+        !rig.sim
+            .stats()
+            .events
+            .iter()
+            .any(|e| matches!(e, SimEvent::Line(l) if l == "M3" || l == "M5"))
+    );
+
+    let mut rig = Rig::fast();
+    let (reply, rx) = std::sync::mpsc::channel();
+    rig.handle.send(Command::BeginMacro {
+        id: 1,
+        name: "busy".into(),
+        reply,
+    });
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
+    rig.handle.send(Command::ToggleSpindle);
+    rig.wait(Duration::from_secs(3), |_, e| {
+        e.iter()
+            .any(|e| matches!(e, Event::Rejected(t) if t.contains("macro")))
+    });
+    assert!(
+        !rig.sim
+            .stats()
+            .events
+            .iter()
+            .any(|e| matches!(e, SimEvent::Line(l) if l == "M3" || l == "M5"))
+    );
+
+    let mut rig = Rig::new(Options {
+        report_inches: true,
+        ..Options::default()
+    });
+    rig.handle.send(Command::ToggleSpindle);
+    rig.wait(Duration::from_secs(3), |_, e| {
+        e.iter()
+            .any(|e| matches!(e, Event::Rejected(t) if t.contains("metric")))
+    });
+    assert!(
+        !rig.sim
+            .stats()
+            .events
+            .iter()
+            .any(|e| matches!(e, SimEvent::Line(l) if l == "M3" || l == "M5"))
+    );
 }
 
 impl Rig {

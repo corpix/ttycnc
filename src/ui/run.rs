@@ -3,8 +3,8 @@ use egui::{RichText, Ui};
 use super::app::App;
 use super::keys::Action;
 use super::style;
-use crate::dialect::Realtime;
-use crate::machine::RunView;
+use crate::dialect::{Realtime, SpindleState, State};
+use crate::machine::{Link, RunView};
 
 impl App {
     pub(super) fn run_screen(&mut self, ui: &mut Ui) {
@@ -70,8 +70,34 @@ impl App {
             .text_style(style::dro()),
         );
 
+        let spindle = self
+            .snap
+            .status
+            .as_ref()
+            .and_then(|s| s.spindle_state.as_ref());
+        let label = match spindle {
+            Some(SpindleState::Off) => "Spindle: Off",
+            Some(SpindleState::Clockwise) => "Spindle: CW",
+            Some(SpindleState::Counterclockwise) => "Spindle: CCW",
+            None => "Spindle: unknown",
+        };
+        let enabled = self.snap.link == Link::Ready
+            && self.snap.validation_error.is_none()
+            && self.snap.run == RunView::Idle
+            && self.snap.state() == Some(&State::Idle)
+            && self.snap.macro_name.is_none()
+            && !self.snap.jogging
+            && self.snap.in_flight == 0
+            && spindle.is_some();
+        let button = egui::Button::new(label)
+            .selected(matches!(
+                spindle,
+                Some(SpindleState::Clockwise | SpindleState::Counterclockwise)
+            ))
+            .shortcut_text("p")
+            .min_size(egui::vec2(145.0, style::BUTTON));
         ui.horizontal(|ui| {
-            let size = egui::vec2(100.0, style::BUTTON);
+            let size = egui::vec2(90.0, style::BUTTON);
             let idle = self.snap.run == RunView::Idle;
             let start = egui::Button::new("Start")
                 .shortcut_text("Enter")
@@ -92,6 +118,13 @@ impl App {
                 .min_size(size);
             if ui.add_enabled(!idle, stop).clicked() {
                 self.act(Action::Stop);
+            }
+            if ui
+                .add_enabled(enabled, button)
+                .on_hover_text("Toggle spindle while idle using the controller's current speed")
+                .clicked()
+            {
+                self.act(Action::ToggleSpindle);
             }
         });
 

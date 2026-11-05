@@ -138,6 +138,14 @@ impl Program {
             });
         }
         program.end = interp.position;
+        for finding in validator.check(crate::validation::Input::Program(&program)) {
+            program.issues.push(Issue {
+                source: program.lines.first().map_or(1, |line| line.source),
+                severity: finding.severity,
+                blocking: finding.blocking,
+                message: finding.message,
+            });
+        }
         program
     }
 
@@ -202,7 +210,8 @@ mod tests {
         let expected =
             2.0 / 500.0 * 60.0 + 3.0 / 300.0 * 60.0 + 80.0 / 500.0 * 60.0 + 3.0 / 500.0 * 60.0;
         assert!((p.seconds - expected).abs() < 1e-9, "{}", p.seconds);
-        assert!(p.issues.is_empty());
+        assert_eq!(p.issues.len(), 1);
+        assert_eq!(p.issues[0].severity, Severity::Warning);
         assert_eq!(p.seconds_after(0), p.seconds);
         assert_eq!(p.seconds_after(9), 0.0);
     }
@@ -272,7 +281,8 @@ mod tests {
             vec![
                 (2, Severity::Error),
                 (3, Severity::Error),
-                (4, Severity::Error)
+                (4, Severity::Error),
+                (1, Severity::Warning)
             ]
         );
         assert_eq!(p.errors(), 3);
