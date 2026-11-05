@@ -7,17 +7,25 @@ pub enum Screen {
     Jog,
     Files,
     Run,
+    View,
     Setup,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 4] = [Screen::Jog, Screen::Files, Screen::Run, Screen::Setup];
+    pub const ALL: [Screen; 5] = [
+        Screen::Jog,
+        Screen::Files,
+        Screen::Run,
+        Screen::View,
+        Screen::Setup,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Jog => "Jog",
             Self::Files => "Files",
             Self::Run => "Run",
+            Self::View => "View",
             Self::Setup => "Setup",
         }
     }
@@ -194,6 +202,7 @@ pub fn map(
             Key::Backslash => Some(Action::OverridesReset),
             _ => None,
         },
+        Screen::View => None,
         Screen::Setup => match key {
             Key::ArrowUp => Some(Action::Up),
             Key::ArrowDown => Some(Action::Down),
@@ -300,5 +309,6 @@ mod tests {
         assert_eq!(Screen::Jog.next(1), Screen::Files);
         assert_eq!(Screen::Jog.next(-1), Screen::Setup);
         assert_eq!(Screen::Setup.next(1), Screen::Jog);
+        assert_eq!(Screen::Run.next(1), Screen::View);
     }
 }

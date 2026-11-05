@@ -6,5 +6,6 @@ mod keys;
 mod run;
 mod setup;
 mod style;
+mod view;
 
 pub use app::App;

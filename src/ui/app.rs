@@ -73,6 +73,7 @@ pub struct App {
     pub(super) setup: SetupForm,
     pub(super) job_started: Option<Instant>,
     pub(super) ctx_unfocus: bool,
+    pub(super) view_cache: Option<super::view::ViewCache>,
 }
 
 impl App {
@@ -123,6 +124,7 @@ impl App {
             setup,
             job_started: None,
             ctx_unfocus: false,
+            view_cache: None,
         }
     }
 
@@ -478,6 +480,7 @@ impl super::gl::App for App {
             Screen::Jog => self.jog_screen(ui),
             Screen::Files => self.files_screen(ui),
             Screen::Run => self.run_screen(ui),
+            Screen::View => self.view_screen(ui),
             Screen::Setup => self.setup_screen(ui),
         });
         self.dialogs(&ctx);
@@ -537,7 +540,7 @@ impl App {
                     .add(
                         egui::Button::new(screen.title())
                             .selected(selected)
-                            .min_size(egui::vec2(66.0, style::BUTTON - 4.0)),
+                            .min_size(egui::vec2(54.0, style::BUTTON - 4.0)),
                     )
                     .clicked()
                 {

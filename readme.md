@@ -38,8 +38,13 @@ Settings (port, jog step sizes and feeds, start directory) are kept in
 | Run      | ; '                     | spindle override -10% / +10%            |
 | Run      | 1 2 3                   | rapid override 25 / 50 / 100%           |
 | Run      | \                       | reset all overrides                     |
+| View     | (Tab to reach it)       | top-down toolpath of the loaded file    |
 | Setup    | Up/Down, Enter, d, r    | select port, connect, close, rescan     |
 | dialogs  | Enter, Esc              | the choices named on the buttons        |
+
+The View screen draws the loaded file from above: rapids dim, cuts light,
+lines Grbl has already acknowledged green, the work origin as a yellow cross
+and the tool as a red marker (hollow when it is outside the drawing).
 
 On the touch pad, a tap jogs one step and holding a direction for 0.4 s jogs
 until it is released.
