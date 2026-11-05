@@ -352,3 +352,67 @@ fn invalid_windows_name_the_script_line_and_prompts_can_be_aborted() {
         Err("stopped".into())
     );
 }
+
+#[test]
+fn builtin_probe_sets_the_contact_height_after_two_touches() {
+    use ttycnc::macros::{PROBE_Z, Reply, Value};
+    let rig = Rig::new(Options {
+        probe_z: Some(-7.5),
+        ..options()
+    });
+    let running = rig.start(PROBE_Z);
+    let w = next_window(&running);
+    let mut values = w.values();
+    values.insert("plate".into(), Value::Number(24.36));
+    running.reply(Reply {
+        window: w.id,
+        button: "Probe".into(),
+        values,
+    });
+    let (result, seen) = finish(&running, Duration::from_secs(10));
+    assert_eq!(result, Ok(()), "{seen:?}");
+    let stats = rig.sim.stats();
+    assert!((-7.5 - stats.wco[2] - 24.36).abs() < 0.002, "{stats:?}");
+    assert!(stats.mpos[2] > -7.5);
+    let probes = stats
+        .events
+        .iter()
+        .filter(|e| matches!(e, ttycnc::sim::SimEvent::Line(l) if l.contains("G38.2")))
+        .count();
+    assert_eq!(probes, 2);
+    assert!(
+        seen.iter()
+            .any(|r| matches!(r, Request::Message(m) if m.contains("Probe Z complete")))
+    );
+}
+
+#[test]
+fn builtin_probe_cancel_never_moves_and_miss_never_sets_zero() {
+    use ttycnc::macros::{PROBE_Z, Reply};
+    let rig = Rig::new(options());
+    let running = rig.start(PROBE_Z);
+    let w = next_window(&running);
+    running.reply(Reply {
+        window: w.id,
+        button: "Cancel".into(),
+        values: w.values(),
+    });
+    assert_eq!(finish(&running, Duration::from_secs(3)).0, Ok(()));
+    assert!(close(rig.sim.stats().mpos, [0.0; 3]));
+    let running = rig.start(PROBE_Z);
+    let w = next_window(&running);
+    running.reply(Reply {
+        window: w.id,
+        button: "Probe".into(),
+        values: w.values(),
+    });
+    assert!(finish(&running, Duration::from_secs(10)).0.is_err());
+    assert!(close(rig.sim.stats().wco, [0.0; 3]));
+    assert!(
+        !rig.sim
+            .stats()
+            .events
+            .iter()
+            .any(|e| matches!(e, ttycnc::sim::SimEvent::Line(l) if l.contains("G10")))
+    );
+}
