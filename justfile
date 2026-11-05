@@ -17,6 +17,11 @@ build-armv7l:
 run *args:
   cargo run -- {{args}}
 
+# Refresh the README images using an isolated simulator and X server.
+screenshots:
+  cargo build
+  bash scripts/screenshots.sh
+
 lint: lint-rust lint-meta
 
 lint-rust:

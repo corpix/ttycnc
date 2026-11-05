@@ -29,6 +29,9 @@ let
     cargo-edit
 
     shellcheck
+    xorg-server
+    xdotool
+    imagemagick
     treefmt
   ];
 in

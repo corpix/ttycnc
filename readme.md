@@ -30,6 +30,8 @@ then reconnect. ttycnc does not change controller settings automatically.
 | **Jog**: position, step size, jog pad, home, unlock, work zero. | **Files**: pick a file, see its size, run time and anything Grbl would reject. |
 | ![Run](doc/screenshots/run.png) | ![View](doc/screenshots/view.png) |
 | **Run**: progress, time left, hold, stop, feed and spindle overrides. | **View**: the toolpath from the top, a side or in isometric, what is already cut, where the tool is. |
+| ![Macros](doc/screenshots/macros.png) | ![Device](doc/screenshots/device.png) |
+| **Macros**: built-in and custom machine routines. | **Device**: serial connection and jog settings. |
 
 A Macros screen beside Files runs built-in and custom Rhai macros, including
 Probe Z with a touch plate and Circle center for a 3D probe inside a bore.
@@ -88,6 +90,7 @@ Development uses nix.
 $ nix develop
 $ just test
 $ just build-armv7l     # the PocketC.H.I.P. build
+$ just screenshots     # refresh README screenshots with the simulator
 ```
 
 The tests run against a Grbl simulator built into ttycnc, the same one
