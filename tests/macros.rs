@@ -502,3 +502,96 @@ fn macros_cannot_bypass_blocking_validation() {
             .contains(&ttycnc::sim::SimEvent::Line("G20".into()))
     );
 }
+
+fn run_circle(rig: &Rig, zero: bool, travel: f64) -> Running {
+    use ttycnc::macros::{PROBE_CIRCLE, Reply, Value};
+    let running = rig.start(PROBE_CIRCLE);
+    let window = next_window(&running);
+    let mut values = window.values();
+    values.insert("zero".into(), Value::Check(zero));
+    values.insert("travel".into(), Value::Number(travel));
+    running.reply(Reply {
+        window: window.id,
+        button: "Find center".into(),
+        values,
+    });
+    running
+}
+
+#[test]
+fn circle_probe_finds_an_offset_bore_with_eight_touches() {
+    let rig = Rig::new(Options {
+        probe_bore: Some(([3.0, -2.0], 10.0)),
+        ..options()
+    });
+    let setup = rig.start("send(\"G10 L20 P0 X7 Y-4 Z5\"); wait_idle();");
+    assert_eq!(finish(&setup, Duration::from_secs(3)).0, Ok(()));
+    let before = rig.sim.stats().wco;
+    let running = run_circle(&rig, false, 25.0);
+    let (result, seen) = finish(&running, Duration::from_secs(30));
+    assert_eq!(result, Ok(()), "{seen:?}");
+    let stats = rig.sim.stats();
+    assert!(close(stats.mpos, [3.0, -2.0, 0.0]), "{stats:?}");
+    assert_eq!(stats.wco, before);
+    assert_eq!(
+        stats
+            .events
+            .iter()
+            .filter(|e| matches!(e, ttycnc::sim::SimEvent::Line(l) if l.contains("G38.2")))
+            .count(),
+        8
+    );
+    assert!(
+        seen.iter()
+            .any(|r| matches!(r, Request::Message(m) if m.contains("Circle center found")))
+    );
+}
+
+#[test]
+fn circle_probe_can_set_xy_zero_without_changing_z() {
+    let rig = Rig::new(Options {
+        probe_bore: Some(([-2.0, 1.5], 7.0)),
+        ..options()
+    });
+    let running = run_circle(&rig, true, 20.0);
+    assert_eq!(finish(&running, Duration::from_secs(30)).0, Ok(()));
+    let stats = rig.sim.stats();
+    assert!(close(stats.mpos, [-2.0, 1.5, 0.0]));
+    assert!(close(stats.wco, [-2.0, 1.5, 0.0]));
+}
+
+#[test]
+fn circle_probe_cancel_and_miss_never_set_zero() {
+    use ttycnc::macros::{PROBE_CIRCLE, Reply};
+    let rig = Rig::new(Options {
+        probe_bore: Some(([0.0, 0.0], 10.0)),
+        ..options()
+    });
+    let running = rig.start(PROBE_CIRCLE);
+    let window = next_window(&running);
+    running.reply(Reply {
+        window: window.id,
+        button: "Cancel".into(),
+        values: window.values(),
+    });
+    assert_eq!(finish(&running, Duration::from_secs(3)).0, Ok(()));
+    assert!(close(rig.sim.stats().mpos, [0.0; 3]));
+    let running = run_circle(&rig, true, 2.0);
+    assert!(
+        finish(&running, Duration::from_secs(5))
+            .0
+            .unwrap_err()
+            .contains("alarm 5")
+    );
+    let stats = rig.sim.stats();
+    assert_eq!(stats.wco, [0.0; 3]);
+    assert!(stats.mpos[1].abs() < 0.001 && stats.mpos[2].abs() < 0.001);
+    assert_eq!(
+        stats
+            .events
+            .iter()
+            .filter(|e| matches!(e, ttycnc::sim::SimEvent::Line(l) if l.contains("G38.2")))
+            .count(),
+        1
+    );
+}

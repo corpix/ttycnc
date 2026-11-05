@@ -32,7 +32,8 @@ then reconnect. ttycnc does not change controller settings automatically.
 | **Run**: progress, time left, hold, stop, feed and spindle overrides. | **View**: the toolpath from the top, a side or in isometric, what is already cut, where the tool is. |
 
 A Macros screen beside Files runs built-in and custom Rhai macros, including
-Probe Z with a touch plate and optional slow second touch. Macros can describe
+Probe Z with a touch plate and Circle center for a 3D probe inside a bore.
+Built-in and User picker tabs sit beside the machine status. Macros can describe
 forms and live windows and react to machine events. See [Macros](doc/macros.md)
 for installation, the scripting API and probe behaviour.
 

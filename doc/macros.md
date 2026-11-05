@@ -5,7 +5,7 @@ Enter or Run. The Built-in and User tabs sit beside the machine status at the
 top; b and u select them. F5 refreshes user files. Output and errors stay in
 the run log.
 
-Probe Z is built in. Put your own `.rhai` and `.nc` files in
+Probe Z and Circle center are built in. Put your own `.rhai` and `.nc` files in
 `~/.config/ttycnc/macros/`. With `XDG_CONFIG_HOME` or `--config`, the macros
 directory is beside the selected config file. Scripts are limited to 256 KiB.
 NC files use the ordinary job runner, including its issue confirmation.
@@ -29,6 +29,40 @@ controller configuration for every macro. Macros do not change controller
 settings to satisfy validation. The UI simulator has
 no contact surface by default, so probing there demonstrates a miss. The
 integration tests configure a surface and exercise successful probing.
+
+## Circle center
+
+Use this with a calibrated 3D touch probe **inside a circular bore**, with the
+spindle stopped and the tip roughly centered at the required measuring depth.
+It does not probe an outside boss or search for the bore in Z. Z stays fixed
+throughout the operation. Check that the stylus, shaft and probe body have
+clearance at that depth.
+
+Enter the maximum seek distance per wall, first/return feed, slower second
+feed and retouch clearance. The macro probes X- and X+, moves to their midpoint,
+then probes Y- and Y+ and moves to that midpoint. Every wall gets a slow second
+touch. Returning along the previously probed path keeps the return moves inside
+the bore; retouch clearance is capped at the distance just probed. All return
+and centering moves use the configured feed, not rapid motion.
+
+The midpoint calculation cancels a symmetric probe-tip radius, so no tip
+diameter is needed. It reports the center, not the bore diameter. Accuracy
+still depends on probe calibration, directional repeatability and the bore
+being circular. The initial position need not be exactly centered.
+
+The macro finishes at the center and reports it in the original work
+coordinates. **Set XY work zero at center** is optional and off by default;
+when enabled, it changes only X and Y in the active work coordinate system.
+Successful completion leaves G21 G90 G94 active and the spindle off.
+
+Setup Cancel makes no moves. Esc and Abort use the normal stop path. A missed
+touch, alarm, or probe that fails to release ends the macro; it does not set
+work zero or attempt an automatic recovery move. Reposition and check the
+probe before trying again.
+
+See [probe-circle.rhai](../macros/probe-circle.rhai) for the complete script.
+The simulator tests use a cylindrical contact surface and check an off-center
+start, nonzero work offsets, optional XY zero, cancellation and a missed wall.
 
 ## Writing a script
 

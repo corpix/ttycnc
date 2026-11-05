@@ -15,6 +15,30 @@ pub struct Options {
     pub report_inches: bool,
     pub inches: bool,
     pub probe_z: Option<f64>,
+    pub probe_bore: Option<([f64; 2], f64)>,
+}
+
+impl Options {
+    fn probe_reach(&self, position: [f64; 3], direction: [f64; 3]) -> Option<f64> {
+        let plane = self
+            .probe_z
+            .filter(|_| direction[2] < 0.0)
+            .map(|z| (z - position[2]) / direction[2]);
+        let bore = self.probe_bore.and_then(|(center, radius)| {
+            let x = position[0] - center[0];
+            let y = position[1] - center[1];
+            let a = direction[0] * direction[0] + direction[1] * direction[1];
+            let b = 2.0 * (x * direction[0] + y * direction[1]);
+            let c = x * x + y * y - radius * radius;
+            let discriminant = b * b - 4.0 * a * c;
+            (a > 0.0 && discriminant >= 0.0).then(|| (-b + discriminant.sqrt()) / (2.0 * a))
+        });
+        plane
+            .into_iter()
+            .chain(bore)
+            .filter(|d| *d >= 0.0)
+            .min_by(f64::total_cmp)
+    }
 }
 
 impl Default for Options {
@@ -27,6 +51,7 @@ impl Default for Options {
             report_inches: false,
             inches: false,
             probe_z: None,
+            probe_bore: None,
         }
     }
 }
@@ -585,6 +610,9 @@ impl Machine {
         self.options
             .probe_z
             .is_some_and(|z| self.mpos[2] <= z + 1e-9)
+            || self.options.probe_bore.is_some_and(|(center, radius)| {
+                (self.mpos[0] - center[0]).hypot(self.mpos[1] - center[1]) >= radius - 1e-9
+            })
     }
 
     fn probe_done(&mut self, at: [f64; 3], hit: bool, alarm: bool) {
@@ -685,14 +713,11 @@ impl Machine {
             let d: Vec<f64> = (0..3).map(|i| target[i] - self.mpos[i]).collect();
             let dist = d.iter().map(|x| x * x).sum::<f64>().sqrt();
             let step = self.speed * budget;
-            if probe != 0
-                && let Some(pz) = self.options.probe_z
-                && dist > 0.0
-                && d[2] < 0.0
-            {
-                let u: Vec<f64> = d.iter().map(|x| x / dist).collect();
-                let reach = (self.mpos[2] - pz) / -u[2];
-                if reach <= step.min(dist) {
+            if probe != 0 && dist > 0.0 {
+                let u = [0, 1, 2].map(|i| d[i] / dist);
+                if let Some(reach) = self.options.probe_reach(self.mpos, u)
+                    && reach <= step.min(dist)
+                {
                     let contact = [0, 1, 2].map(|i| self.mpos[i] + u[i] * reach);
                     let coast = (self.speed * self.speed / (2.0 * accel)).min(dist - reach);
                     self.mpos = [0, 1, 2].map(|i| contact[i] + u[i] * coast);

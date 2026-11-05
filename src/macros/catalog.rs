@@ -46,10 +46,16 @@ impl Entry {
 }
 
 pub fn builtins() -> Vec<Entry> {
-    vec![Entry {
-        name: "Probe Z".into(),
-        source: Source::Builtin(super::PROBE_Z),
-    }]
+    vec![
+        Entry {
+            name: "Probe Z".into(),
+            source: Source::Builtin(super::PROBE_Z),
+        },
+        Entry {
+            name: "Circle center".into(),
+            source: Source::Builtin(super::PROBE_CIRCLE),
+        },
+    ]
 }
 
 pub fn list(dir: &Path) -> Result<Vec<Entry>, String> {
