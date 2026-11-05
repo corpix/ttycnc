@@ -374,8 +374,10 @@ impl super::app::App {
             });
             ui.separator();
             egui::ScrollArea::vertical().id_salt("macro-log").stick_to_bottom(true).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for line in &self.macros.log { ui.label(line); }
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    for line in &self.macros.log { ui.label(line); }
+                });
             });
         });
     }
