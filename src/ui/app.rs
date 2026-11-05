@@ -77,6 +77,7 @@ pub struct App {
     pub(super) ctx_unfocus: bool,
     pub(super) view_cache: Option<super::view::ViewCache>,
     pub(super) view_zoom: f32,
+    pub(super) view_projection: super::view::Projection,
 }
 
 impl App {
@@ -130,6 +131,7 @@ impl App {
             ctx_unfocus: false,
             view_cache: None,
             view_zoom: 1.0,
+            view_projection: super::view::Projection::Top,
         }
     }
 
@@ -360,6 +362,8 @@ impl App {
             Action::ZoomIn => self.view_zoom = (self.view_zoom * 2.0).min(super::view::MAX_ZOOM),
             Action::ZoomOut => self.view_zoom = (self.view_zoom / 2.0).max(1.0),
             Action::ZoomFit => self.view_zoom = 1.0,
+            Action::Projection(p) => self.view_projection = p,
+            Action::NextProjection => self.view_projection = self.view_projection.next(),
             Action::Confirm => match self.dialog.take() {
                 Some(Dialog::ConfirmStop) => self.send(Command::Stop),
                 Some(Dialog::ConfirmStart { .. }) => self.start(),

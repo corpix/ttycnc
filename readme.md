@@ -42,6 +42,7 @@ The keys you need most:
 | Space               | feed hold / resume                             |
 | Esc                 | stop                                           |
 | [ ]                 | feed override on Run, zoom on View             |
+| t b l r, v          | View from top, bottom, left, right; next view  |
 
 Settings live in `~/.config/ttycnc/ttycnc.conf`.
 

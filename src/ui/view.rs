@@ -17,6 +17,46 @@ const TOOL: Color32 = Color32::from_rgb(239, 83, 80);
 
 pub const MAX_ZOOM: f32 = 256.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Projection {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Projection {
+    pub const ALL: [Projection; 4] = [
+        Projection::Top,
+        Projection::Bottom,
+        Projection::Left,
+        Projection::Right,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|p| *p == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+
+    pub fn project(self, [x, y, z]: [f32; 3]) -> [f32; 2] {
+        match self {
+            Self::Top => [x, y],
+            Self::Bottom => [x, -y],
+            Self::Left => [-y, z],
+            Self::Right => [y, z],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
     scale: f32,
@@ -59,11 +99,11 @@ pub struct Dot {
     kind: Kind,
 }
 
-pub fn decimate(path: &[PathPoint], tolerance: f32) -> Vec<Dot> {
+pub fn decimate(path: &[PathPoint], projection: Projection, tolerance: f32) -> Vec<Dot> {
     let mut out: Vec<Dot> = Vec::with_capacity(path.len().min(65536));
     for (i, p) in path.iter().enumerate() {
         let dot = Dot {
-            pos: [p.pos[0], p.pos[1]],
+            pos: projection.project(p.pos),
             line: p.line,
             kind: p.kind,
         };
@@ -88,18 +128,32 @@ pub struct ViewCache {
     program: Arc<Program>,
     rect: Rect,
     scale: f32,
+    projection: Projection,
     dots: Vec<Dot>,
 }
 
-fn bounds(program: &Program) -> ([f32; 2], [f32; 2]) {
+fn bounds(program: &Program, projection: Projection) -> ([f32; 2], [f32; 2]) {
     let b = &program.bounds;
     if b.is_empty() {
         return ([-1.0, -1.0], [1.0, 1.0]);
     }
-    (
-        [b.min[0].min(0.0) as f32, b.min[1].min(0.0) as f32],
-        [b.max[0].max(0.0) as f32, b.max[1].max(0.0) as f32],
-    )
+    let mut min = [0.0f32; 2];
+    let mut max = [0.0f32; 2];
+    for corner in 0..8 {
+        let pick = |axis: usize| {
+            if corner & (1 << axis) == 0 {
+                b.min[axis] as f32
+            } else {
+                b.max[axis] as f32
+            }
+        };
+        let p = projection.project([pick(0), pick(1), pick(2)]);
+        for i in 0..2 {
+            min[i] = min[i].min(p[i]);
+            max[i] = max[i].max(p[i]);
+        }
+    }
+    (min, max)
 }
 
 impl App {
@@ -119,17 +173,17 @@ impl App {
             .map(|j| j.acked as u32);
         let w = self.snap.wpos;
         let zoom = self.view_zoom;
+        let projection = self.view_projection;
+        let tool = w.map(|p| projection.project([p[0] as f32, p[1] as f32, p[2] as f32]));
         ui.horizontal(|ui| {
             ui.label(RichText::new(&loaded.name).strong());
+            ui.label(projection.name());
             if let Some(acked) = acked {
                 let total = program.lines.len().max(1) as f32;
                 ui.label(format!("{:.0}%", acked as f32 / total * 100.0));
             }
             if zoom > 1.0 {
                 ui.label(RichText::new(format!("x{zoom:.0}")).weak());
-            } else {
-                let s = program.bounds.size();
-                ui.label(RichText::new(format!("{:.1} x {:.1} mm", s[0], s[1])).weak());
             }
             ui.label(
                 RichText::new(format!(
@@ -144,25 +198,27 @@ impl App {
 
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
         let rect = response.rect;
-        let (min, max) = bounds(&program);
+        let (min, max) = bounds(&program, projection);
         let fit = Transform::fit(min, max, rect);
         let transform = if zoom > 1.0 {
-            let center = w
-                .map(|p| [p[0] as f32, p[1] as f32])
-                .unwrap_or([(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0]);
+            let center = tool.unwrap_or([(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0]);
             Transform::around(center, fit.scale * zoom, rect)
         } else {
             fit
         };
         let fresh = self.view_cache.as_ref().is_some_and(|c| {
-            Arc::ptr_eq(&c.program, &program) && c.rect == rect && c.scale == transform.scale
+            Arc::ptr_eq(&c.program, &program)
+                && c.rect == rect
+                && c.scale == transform.scale
+                && c.projection == projection
         });
         if !fresh {
             self.view_cache = Some(ViewCache {
-                dots: decimate(&program.path, MIN_STEP / transform.scale),
+                dots: decimate(&program.path, projection, MIN_STEP / transform.scale),
                 program: program.clone(),
                 rect,
                 scale: transform.scale,
+                projection,
             });
         }
         let Some(cache) = &self.view_cache else {
@@ -212,8 +268,8 @@ impl App {
         painter.line_segment([o - egui::vec2(6.0, 0.0), o + egui::vec2(6.0, 0.0)], s);
         painter.line_segment([o - egui::vec2(0.0, 6.0), o + egui::vec2(0.0, 6.0)], s);
 
-        if let Some(w) = w {
-            let p = transform.screen(w[0] as f32, w[1] as f32);
+        if let Some(t) = tool {
+            let p = transform.screen(t[0], t[1]);
             let inside = rect.shrink(4.0);
             let shown = inside.clamp(p);
             let s = Stroke::new(2.0, TOOL);
@@ -237,12 +293,13 @@ impl App {
     }
 
     fn zoom_controls(&mut self, ui: &mut Ui, rect: Rect, hovered: bool) {
-        let size = egui::vec2(36.0, 30.0);
+        let size = egui::vec2(62.0, 30.0);
         let mut at = rect.right_top() + egui::vec2(-4.0 - size.x, 4.0);
         for (label, action) in [
             ("+", Action::ZoomIn),
             ("-", Action::ZoomOut),
             ("Fit", Action::ZoomFit),
+            (self.view_projection.name(), Action::NextProjection),
         ] {
             if ui
                 .put(Rect::from_min_size(at, size), egui::Button::new(label))
@@ -303,6 +360,37 @@ mod tests {
         assert_eq!(t.screen(3.0, -3.0), rect().center() - egui::vec2(0.0, 40.0));
     }
 
+    #[test]
+    fn side_views_look_along_an_axis() {
+        let p = [1.0, 2.0, 3.0];
+        assert_eq!(Projection::Top.project(p), [1.0, 2.0]);
+        assert_eq!(Projection::Bottom.project(p), [1.0, -2.0]);
+        assert_eq!(Projection::Left.project(p), [-2.0, 3.0]);
+        assert_eq!(Projection::Right.project(p), [2.0, 3.0]);
+        assert_eq!(Projection::Right.next(), Projection::Top);
+    }
+
+    #[test]
+    fn bounds_follow_the_projection() {
+        let program = Program::parse(
+            "G0 X10 Y20 Z-3\nG1 X30 Y40 Z5 F100\n",
+            &crate::gcode::Rates::default(),
+            &|_| Vec::new(),
+        );
+        assert_eq!(
+            bounds(&program, Projection::Top),
+            ([0.0, 0.0], [30.0, 40.0])
+        );
+        assert_eq!(
+            bounds(&program, Projection::Right),
+            ([0.0, -3.0], [40.0, 5.0])
+        );
+        assert_eq!(
+            bounds(&program, Projection::Left),
+            ([-40.0, -3.0], [0.0, 5.0])
+        );
+    }
+
     fn pt(x: f32, line: u32, kind: Kind) -> PathPoint {
         PathPoint {
             pos: [x, 0.0, 0.0],
@@ -319,7 +407,7 @@ mod tests {
         }
         path.push(pt(1.5, 2, Kind::Rapid));
         path.push(pt(1.51, 3, Kind::Cut));
-        let coarse = decimate(&path, 0.4);
+        let coarse = decimate(&path, Projection::Top, 0.4);
         let kinds: Vec<_> = coarse.iter().map(|d| d.kind).collect();
         assert_eq!(kinds.first(), Some(&Kind::Jump));
         assert_eq!(coarse.last().unwrap().kind, Kind::Cut);
@@ -330,7 +418,7 @@ mod tests {
             .unwrap();
         assert_eq!(cut_end.pos, [1.0, 0.0]);
         assert!(kinds.contains(&Kind::Rapid));
-        let fine = decimate(&path, 0.005);
+        let fine = decimate(&path, Projection::Top, 0.005);
         assert_eq!(fine.len(), path.len());
     }
 }

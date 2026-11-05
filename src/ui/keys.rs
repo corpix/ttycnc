@@ -1,5 +1,6 @@
 use egui::{Key, Modifiers};
 
+use super::view::Projection;
 use crate::dialect::Realtime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomFit,
+    Projection(Projection),
+    NextProjection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +221,11 @@ pub fn map(
                 (Key::CloseBracket, _) => Some(Action::ZoomIn),
                 (Key::OpenBracket, _) => Some(Action::ZoomOut),
                 (Key::Backslash, _) => Some(Action::ZoomFit),
+                (Key::T, _) => Some(Action::Projection(Projection::Top)),
+                (Key::B, _) => Some(Action::Projection(Projection::Bottom)),
+                (Key::L, _) => Some(Action::Projection(Projection::Left)),
+                (Key::R, _) => Some(Action::Projection(Projection::Right)),
+                (Key::V, _) => Some(Action::NextProjection),
                 _ => None,
             }
         }
@@ -356,6 +364,23 @@ mod tests {
         assert_eq!(
             map(view, Key::Backslash, NONE, true, false),
             Some(Action::ZoomFit)
+        );
+    }
+
+    #[test]
+    fn view_picks_projections() {
+        let view = Context::Screen(Screen::View);
+        assert_eq!(
+            map(view, Key::R, NONE, true, false),
+            Some(Action::Projection(Projection::Right))
+        );
+        assert_eq!(
+            map(view, Key::V, NONE, true, false),
+            Some(Action::NextProjection)
+        );
+        assert_eq!(
+            map(Context::Screen(Screen::Jog), Key::R, NONE, true, false),
+            Some(Action::Reset)
         );
     }
 
