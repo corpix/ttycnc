@@ -54,6 +54,7 @@ impl App {
         }
         ui.add(
             egui::ProgressBar::new(fraction)
+                .corner_radius(0)
                 .text(text)
                 .desired_height(20.0),
         );

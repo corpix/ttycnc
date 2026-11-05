@@ -19,6 +19,12 @@ These are the shared project instructions for automated coding agents.
 - Comments only for what the code cannot say; the reasoning behind a change
   belongs in the commit message.
 
+## UI
+
+- No rounded corners. `style::apply` sets every corner radius to zero;
+  widgets with their own radius (e.g. `ProgressBar`) get `.corner_radius(0)`,
+  and custom painting uses `CornerRadius::ZERO`.
+
 ## Environment
 
 - Development runs under nix: `nix develop` gives the toolchain, `just` the tasks.

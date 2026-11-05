@@ -1,4 +1,4 @@
-use egui::{Color32, FontFamily, FontId, TextStyle};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Style, TextStyle};
 
 use crate::dialect::State;
 use crate::machine::{Link, Snapshot};
@@ -37,7 +37,23 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.interact_size.y = 30.0;
         style.spacing.scroll.bar_width = 14.0;
         style.animation_time = 0.0;
+        square(style);
     });
+}
+
+fn square(style: &mut Style) {
+    let v = &mut style.visuals;
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.menu_corner_radius = CornerRadius::ZERO;
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.corner_radius = CornerRadius::ZERO;
+    }
 }
 
 pub fn dro() -> TextStyle {
@@ -93,6 +109,27 @@ pub fn step(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corners_are_square() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let style = ctx.style_of(theme);
+            let v = &style.visuals;
+            let w = &v.widgets;
+            let radii = [
+                v.window_corner_radius,
+                v.menu_corner_radius,
+                w.noninteractive.corner_radius,
+                w.inactive.corner_radius,
+                w.hovered.corner_radius,
+                w.active.corner_radius,
+                w.open.corner_radius,
+            ];
+            assert!(radii.iter().all(|r| *r == CornerRadius::ZERO));
+        }
+    }
 
     #[test]
     fn formats() {
