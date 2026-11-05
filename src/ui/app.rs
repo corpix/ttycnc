@@ -504,8 +504,15 @@ impl super::gl::App for App {
             ctx.request_repaint_after(SCAN);
         }
 
+        let status_frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
+            left: 0,
+            right: 8,
+            top: 0,
+            bottom: 0,
+        });
         egui::Panel::top("status")
             .exact_size(28.0)
+            .frame(status_frame)
             .show(ui, |ui| self.status_bar(ui));
         egui::Panel::bottom("tabs")
             .exact_size(44.0)
@@ -545,7 +552,8 @@ impl App {
             ui.add(
                 egui::Button::new(RichText::new(text).strong().color(Color32::WHITE))
                     .fill(color)
-                    .min_size(egui::vec2(72.0, 22.0))
+                    .min_size(egui::vec2(80.0, ui.available_height()))
+                    .stroke(egui::Stroke::NONE)
                     .sense(egui::Sense::hover()),
             );
             if let Some((text, _)) = &self.notice {
