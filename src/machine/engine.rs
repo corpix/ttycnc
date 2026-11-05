@@ -673,7 +673,7 @@ impl Engine {
             None => dialect::Grbl11.parse(line),
         };
         if let Some(conn) = self.conn.as_mut()
-            && (conn.link != Link::Ready || !matches!(message, Message::Status(_)))
+            && (conn.link != Link::Ready || !matches!(message, Message::Status(_) | Message::Ok))
             && !line.is_empty()
         {
             conn.note(format!("< {line}"));

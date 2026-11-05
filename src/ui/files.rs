@@ -61,6 +61,15 @@ impl Browser {
         self.selected = self.selected.min(self.entries.len().saturating_sub(1));
     }
 
+    pub fn title(&self) -> String {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        match home.as_deref().and_then(|h| self.dir.strip_prefix(h).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+            Some(rest) => format!("~/{}", rest.display()),
+            None => self.dir.display().to_string(),
+        }
+    }
+
     pub fn move_by(&mut self, delta: isize) {
         if self.entries.is_empty() {
             return;
@@ -120,11 +129,7 @@ impl super::app::App {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(250.0);
-                ui.label(
-                    RichText::new(self.browser.dir.display().to_string())
-                        .small()
-                        .weak(),
-                );
+                ui.label(RichText::new(self.browser.title()).small().weak());
                 if let Some(e) = &self.browser.error {
                     ui.label(RichText::new(e).color(egui::Color32::LIGHT_RED));
                 }
@@ -159,48 +164,54 @@ impl super::app::App {
             });
             ui.separator();
             egui::ScrollArea::vertical().id_salt("info").show(ui, |ui| {
-                let Some(loaded) = &self.loaded else {
-                    ui.label(RichText::new("Enter opens a folder or loads a file").weak());
-                    return;
-                };
-                let p = &loaded.program;
-                ui.label(RichText::new(&loaded.name).strong());
-                ui.label(format!("{} lines to send", p.lines.len()));
-                if !p.bounds.is_empty() {
-                    let s = p.bounds.size();
-                    ui.label(format!("size {:.1} x {:.1} x {:.1}", s[0], s[1], s[2]));
-                    ui.label(
-                        RichText::new(format!(
-                            "X {:.2}..{:.2}\nY {:.2}..{:.2}\nZ {:.2}..{:.2}",
-                            p.bounds.min[0],
-                            p.bounds.max[0],
-                            p.bounds.min[1],
-                            p.bounds.max[1],
-                            p.bounds.min[2],
-                            p.bounds.max[2]
-                        ))
-                        .monospace()
-                        .small(),
-                    );
-                }
-                ui.label(format!("time ~{}", style::time(p.seconds)));
-                if p.issues.is_empty() {
-                    ui.label(RichText::new("no issues").weak());
-                } else {
-                    ui.label(
-                        RichText::new(format!("{} issues, {} errors", p.issues.len(), p.errors()))
-                            .color(egui::Color32::from_rgb(255, 183, 77)),
-                    );
-                    for issue in p.issues.iter().take(3) {
-                        ui.label(RichText::new(issue.to_string()).small());
+                ui.vertical(|ui| {
+                    let Some(loaded) = &self.loaded else {
+                        ui.label(RichText::new("Enter opens a folder or loads a file").weak());
+                        return;
+                    };
+                    let p = &loaded.program;
+                    ui.label(RichText::new(&loaded.name).strong());
+                    ui.label(format!("{} lines to send", p.lines.len()));
+                    if !p.bounds.is_empty() {
+                        let s = p.bounds.size();
+                        ui.label(format!("size {:.1} x {:.1} x {:.1}", s[0], s[1], s[2]));
+                        ui.label(
+                            RichText::new(format!(
+                                "X {:.2}..{:.2}\nY {:.2}..{:.2}\nZ {:.2}..{:.2}",
+                                p.bounds.min[0],
+                                p.bounds.max[0],
+                                p.bounds.min[1],
+                                p.bounds.max[1],
+                                p.bounds.min[2],
+                                p.bounds.max[2]
+                            ))
+                            .monospace()
+                            .small(),
+                        );
                     }
-                }
-                if ui
-                    .add(egui::Button::new("Run screen  Tab").min_size(egui::vec2(120.0, 34.0)))
-                    .clicked()
-                {
-                    self.act(Action::Screen(super::keys::Screen::Run));
-                }
+                    ui.label(format!("time ~{}", style::time(p.seconds)));
+                    if p.issues.is_empty() {
+                        ui.label(RichText::new("no issues").weak());
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} issues, {} errors",
+                                p.issues.len(),
+                                p.errors()
+                            ))
+                            .color(egui::Color32::from_rgb(255, 183, 77)),
+                        );
+                        for issue in p.issues.iter().take(3) {
+                            ui.label(RichText::new(issue.to_string()).small());
+                        }
+                    }
+                    if ui
+                        .add(egui::Button::new("Run screen  Tab").min_size(egui::vec2(120.0, 34.0)))
+                        .clicked()
+                    {
+                        self.act(Action::Screen(super::keys::Screen::Run));
+                    }
+                });
             });
         });
     }

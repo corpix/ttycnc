@@ -488,6 +488,13 @@ impl super::gl::App for App {
             ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
         }
         self.keyboard(&ctx);
+        if !ctx.text_edit_focused() {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         if self.screen == Screen::Device {
             self.scan();
             ctx.request_repaint_after(SCAN);
