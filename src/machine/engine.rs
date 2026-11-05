@@ -10,7 +10,7 @@ use serialport::SerialPort;
 use super::port;
 use super::queue::Queue;
 use super::run::{HoldReason, Job, Run, StopPhase};
-use crate::dialect::{self, Detected, Dialect, Message, Realtime, State, Status};
+use crate::dialect::{self, Detected, Dialect, Message, Overrides, Realtime, State, Status};
 use crate::gcode::{Program, Rates};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -113,6 +113,7 @@ pub struct Snapshot {
     pub mpos: Option<[f64; 3]>,
     pub wpos: Option<[f64; 3]>,
     pub wco: Option<[f64; 3]>,
+    pub overrides: Overrides,
     pub run: RunView,
     pub job: Option<JobView>,
     pub jogging: bool,
@@ -182,6 +183,7 @@ impl Handle {
             run: Run::Idle,
             status: None,
             wco: None,
+            overrides: Overrides::default(),
             settings: BTreeMap::new(),
             jog: None,
         };
@@ -232,6 +234,7 @@ struct Engine {
     run: Run,
     status: Option<Status>,
     wco: Option<[f64; 3]>,
+    overrides: Overrides,
     settings: BTreeMap<u16, String>,
     jog: Option<Continuous>,
 }
@@ -796,6 +799,9 @@ impl Engine {
         if let Some(w) = status.wco {
             self.wco = Some(w);
         }
+        if let Some(o) = status.overrides {
+            self.overrides = o;
+        }
         let still = status.state.is_still();
         let state = status.state.clone();
         self.status = Some(status);
@@ -962,6 +968,7 @@ impl Engine {
             mpos: self.mpos(),
             wpos: self.wpos(),
             wco: self.wco,
+            overrides: self.overrides,
             run: match &self.run {
                 Run::Idle => RunView::Idle,
                 Run::Running(_) => RunView::Running,
