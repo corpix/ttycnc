@@ -5,9 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use serialport::SerialPort;
-
-use super::port;
+use super::port::{self, Device, Port};
 use super::queue::Queue;
 use super::run::{HoldReason, Job, Run, StopPhase};
 use crate::dialect::{self, Detected, Dialect, Message, Overrides, Realtime, State, Status};
@@ -21,9 +19,10 @@ const RECONNECT: Duration = Duration::from_secs(2);
 const JOG_SLICE: f64 = 0.15;
 const JOG_AHEAD: f64 = 3.0;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Command {
     Connect(String),
+    Attach { name: String, device: Device },
     Disconnect,
     Jog { delta: [f64; 3], feed: f64 },
     JogStart { direction: [f64; 3], feed: f64 },
@@ -147,7 +146,7 @@ struct Continuous {
 
 struct Conn {
     path: String,
-    port: Box<dyn SerialPort>,
+    port: Box<dyn Port>,
     link: Link,
     opened: Instant,
     queue: Queue<Tag>,
@@ -300,26 +299,28 @@ impl Engine {
     fn connect(&mut self, path: &str) {
         self.last_attempt = Some(Instant::now());
         match port::open(path) {
-            Ok(port) => {
-                log::info!("opened {path}");
-                let now = Instant::now();
-                self.conn = Some(Conn {
-                    path: path.to_string(),
-                    port,
-                    link: Link::Opening,
-                    opened: now,
-                    queue: Queue::new(127),
-                    outbox: VecDeque::new(),
-                    partial: Vec::new(),
-                    last_poll: now,
-                    last_status: now,
-                    version: String::new(),
-                });
-            }
+            Ok(port) => self.attach(path, port),
             Err(err) => {
                 log::warn!("open {path}: {err}");
             }
         }
+    }
+
+    fn attach(&mut self, path: &str, port: Box<dyn Port>) {
+        log::info!("opened {path}");
+        let now = Instant::now();
+        self.conn = Some(Conn {
+            path: path.to_string(),
+            port,
+            link: Link::Opening,
+            opened: now,
+            queue: Queue::new(127),
+            outbox: VecDeque::new(),
+            partial: Vec::new(),
+            last_poll: now,
+            last_status: now,
+            version: String::new(),
+        });
     }
 
     fn reconnect(&mut self) {
@@ -361,6 +362,13 @@ impl Engine {
                 if self.conn.is_none() {
                     self.emit(Event::Disconnected(format!("cannot open {path}")));
                 }
+            }
+            Command::Attach { name, device } => {
+                if self.conn.is_some() {
+                    self.lost("reconnecting".into());
+                }
+                self.want = None;
+                self.attach(&name, device.0);
             }
             Command::Disconnect => {
                 self.want = None;

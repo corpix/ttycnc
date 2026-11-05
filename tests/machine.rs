@@ -1,12 +1,10 @@
-mod support;
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use support::fakegrbl::{Event as SimEvent, Options, Sim};
 use ttycnc::dialect::{Dialect, Grbl11, State};
 use ttycnc::gcode::{Program, Rates};
-use ttycnc::machine::{Command, Event, Handle, Link, RunView, Snapshot};
+use ttycnc::machine::{Command, Device, Event, Handle, Link, RunView, Snapshot};
+use ttycnc::sim::{Options, Sim, SimEvent, Stats};
 
 struct Rig {
     sim: Sim,
@@ -16,9 +14,12 @@ struct Rig {
 
 impl Rig {
     fn new(options: Options) -> Self {
-        let sim = Sim::start(options);
+        let sim = Sim::new(options);
         let handle = Handle::spawn(|| {});
-        handle.send(Command::Connect(sim.path().to_string_lossy().into()));
+        handle.send(Command::Attach {
+            name: "sim".into(),
+            device: Device(Box::new(sim.device())),
+        });
         let mut rig = Self {
             sim,
             handle,
@@ -56,6 +57,18 @@ impl Rig {
                     self.sim.stats()
                 );
             }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn sim_until(&self, timeout: Duration, done: impl Fn(&Stats) -> bool) -> Stats {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let stats = self.sim.stats();
+            if done(&stats) {
+                return stats;
+            }
+            assert!(Instant::now() < deadline, "simulator: {stats:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -343,7 +356,7 @@ fn reset_while_idle_resyncs() {
     let mut rig = Rig::fast();
     rig.idle();
     rig.handle.send(Command::Reset);
-    rig.sim.wait_for(Duration::from_secs(5), |s| s.resets == 1);
+    rig.sim_until(Duration::from_secs(5), |s| s.resets == 1);
     rig.idle();
     let stats = rig.sim.stats();
     assert_eq!(stats.resets_losing_position, 0);

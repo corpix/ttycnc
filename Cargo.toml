@@ -31,12 +31,3 @@ winit = { version = "0.30", default-features = false, features = [
 [profile.release]
 lto = true
 strip = true
-
-[dev-dependencies]
-rustix = { version = "1", features = [
-  "pty",
-  "termios",
-  "event",
-  "fs",
-  "stdio",
-] }

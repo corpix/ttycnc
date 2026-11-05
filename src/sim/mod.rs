@@ -1,16 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
 
 const RX_SIZE: usize = 127;
 const PLANNER: usize = 15;
@@ -35,7 +26,7 @@ impl Default for Options {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Event {
+pub enum SimEvent {
     Line(String),
     Hold { moving: bool },
     Resume,
@@ -57,7 +48,7 @@ pub struct Stats {
     pub holds: usize,
     pub resumes: usize,
     pub errors: Vec<(String, u16)>,
-    pub events: Vec<Event>,
+    pub events: Vec<SimEvent>,
     pub mpos: [f64; 3],
     pub wco: [f64; 3],
     pub alarm: bool,
@@ -72,7 +63,7 @@ struct Move {
     dwell: f64,
 }
 
-struct Machine {
+pub(crate) struct Machine {
     options: Options,
     settings: BTreeMap<u16, String>,
     mpos: [f64; 3],
@@ -82,6 +73,7 @@ struct Machine {
     feed: f64,
     speed: f64,
     hold: bool,
+    stuck_hold: bool,
     cancel_jog: bool,
     check: bool,
     alarm: bool,
@@ -163,6 +155,7 @@ impl Machine {
             feed: 0.0,
             speed: 0.0,
             hold: false,
+            stuck_hold: false,
             cancel_jog: false,
             check: false,
             alarm: options.homing,
@@ -202,7 +195,12 @@ impl Machine {
         if self.alarm {
             "Alarm".into()
         } else if self.hold {
-            if self.speed > 0.0 { "Hold:1" } else { "Hold:0" }.into()
+            if self.speed > 0.0 || self.stuck_hold {
+                "Hold:1"
+            } else {
+                "Hold:0"
+            }
+            .into()
         } else if self.check {
             "Check".into()
         } else if let Some(m) = self.planner.front() {
@@ -251,7 +249,7 @@ impl Machine {
     fn reset(&mut self) {
         let moving = self.moving();
         self.stats.resets += 1;
-        self.stats.events.push(Event::Reset { moving });
+        self.stats.events.push(SimEvent::Reset { moving });
         if moving {
             self.stats.resets_losing_position += 1;
             self.alarm = true;
@@ -481,7 +479,7 @@ impl Machine {
                 b'?' => self.status(),
                 b'!' => {
                     self.stats.holds += 1;
-                    self.stats.events.push(Event::Hold {
+                    self.stats.events.push(SimEvent::Hold {
                         moving: self.moving(),
                     });
                     if self.planner.front().is_some_and(|m| m.jog) {
@@ -492,18 +490,18 @@ impl Machine {
                 }
                 b'~' => {
                     self.stats.resumes += 1;
-                    self.stats.events.push(Event::Resume);
+                    self.stats.events.push(SimEvent::Resume);
                     self.hold = false;
                 }
                 0x18 => self.reset(),
                 0x85 => {
-                    self.stats.events.push(Event::JogCancel);
+                    self.stats.events.push(SimEvent::JogCancel);
                     if self.planner.iter().any(|m| m.jog) {
                         self.cancel_jog = true;
                     }
                 }
                 0x90..=0x9D => {
-                    self.stats.events.push(Event::Override(b));
+                    self.stats.events.push(SimEvent::Override(b));
                     self.override_byte(b);
                 }
                 b if b >= 0x80 => {}
@@ -557,7 +555,7 @@ impl Machine {
             }
             self.rx.drain(..=idx);
             self.stats.lines += 1;
-            self.stats.events.push(Event::Line(line.clone()));
+            self.stats.events.push(SimEvent::Line(line.clone()));
             match self.execute(&line) {
                 Ok(()) => self.say("ok"),
                 Err(code) => {
@@ -642,50 +640,23 @@ impl Machine {
     }
 }
 
+#[derive(Clone)]
 pub struct Sim {
-    path: PathBuf,
     machine: Arc<Mutex<Machine>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Sim {
-    pub fn start(options: Options) -> Self {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("openpt");
-        grantpt(&master).expect("grantpt");
-        unlockpt(&master).expect("unlockpt");
-        let path = PathBuf::from(
-            ptsname(&master, Vec::new())
-                .expect("ptsname")
-                .into_string()
-                .expect("pts path"),
-        );
-        let slave = File::options()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .expect("open pts");
-        let mut termios = tcgetattr(&slave).expect("tcgetattr");
-        termios.make_raw();
-        tcsetattr(&slave, OptionalActions::Now, &termios).expect("tcsetattr");
-
-        let machine = Arc::new(Mutex::new(Machine::new(options)));
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let machine = machine.clone();
-            let stop = stop.clone();
-            std::thread::spawn(move || run(master, slave, machine, stop, options.scale))
-        };
+    pub fn new(options: Options) -> Self {
         Self {
-            path,
-            machine,
-            stop,
-            thread: Some(thread),
+            machine: Arc::new(Mutex::new(Machine::new(options))),
         }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn device(&self) -> Device {
+        Device {
+            machine: self.machine.clone(),
+            last: Instant::now(),
+        }
     }
 
     pub fn stats(&self) -> Stats {
@@ -702,71 +673,127 @@ impl Sim {
         self.machine.lock().unwrap().inject_alarm(code);
     }
 
-    pub fn wait_for(&self, timeout: Duration, mut f: impl FnMut(&Stats) -> bool) -> Stats {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let stats = self.stats();
-            if f(&stats) {
-                return stats;
-            }
-            if Instant::now() > deadline {
-                panic!("simulator condition not reached: {stats:?}");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    pub fn stick_hold(&self, stuck: bool) {
+        self.machine.lock().unwrap().stuck_hold = stuck;
     }
 }
 
-impl Drop for Sim {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-fn run(
-    master: OwnedFd,
-    _slave: File,
+pub struct Device {
     machine: Arc<Mutex<Machine>>,
-    stop: Arc<AtomicBool>,
-    scale: f64,
-) {
-    let mut file = File::from(master);
-    let mut last = Instant::now();
-    let mut buf = [0u8; 4096];
-    let timeout = Timespec {
-        tv_sec: 0,
-        tv_nsec: 1_000_000,
-    };
-    while !stop.load(Ordering::Relaxed) {
-        let readable = {
-            let mut fds = [PollFd::new(&file, PollFlags::IN)];
-            poll(&mut fds, Some(&timeout)).unwrap_or(0) > 0
-                && fds[0].revents().contains(PollFlags::IN)
-        };
-        let data = if readable {
-            match file.read(&mut buf) {
-                Ok(n) => &buf[..n],
-                Err(_) => &buf[..0],
+    last: Instant,
+}
+
+impl Device {
+    fn step(&mut self) -> Vec<u8> {
+        let mut m = self.machine.lock().unwrap();
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f64() * m.options.scale;
+        self.last = now;
+        m.parse_lines();
+        m.tick(dt);
+        m.parse_lines();
+        std::mem::take(&mut m.out)
+    }
+}
+
+impl Read for Device {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let deadline = Instant::now() + Duration::from_millis(5);
+        loop {
+            let out = self.step();
+            if !out.is_empty() {
+                let n = out.len().min(buf.len());
+                buf[..n].copy_from_slice(&out[..n]);
+                if n < out.len() {
+                    let mut m = self.machine.lock().unwrap();
+                    let rest = out[n..].to_vec();
+                    m.out.splice(0..0, rest);
+                }
+                return Ok(n);
             }
-        } else {
-            &buf[..0]
-        };
-        let out = {
-            let mut m = machine.lock().unwrap();
-            m.receive(data);
-            m.parse_lines();
-            let now = Instant::now();
-            let dt = (now - last).as_secs_f64() * scale;
-            last = now;
-            m.tick(dt);
-            m.parse_lines();
-            std::mem::take(&mut m.out)
-        };
-        if !out.is_empty() {
-            let _ = file.write_all(&out);
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+impl Write for Device {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.machine.lock().unwrap().receive(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_line(device: &mut Device) -> String {
+        let mut line = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut byte = [0u8; 1];
+        while Instant::now() < deadline {
+            match device.read(&mut byte) {
+                Ok(1) if byte[0] == b'\n' => break,
+                Ok(1) => line.push(byte[0]),
+                _ => {}
+            }
+        }
+        String::from_utf8_lossy(&line).trim().to_string()
+    }
+
+    #[test]
+    fn answers_and_moves() {
+        let sim = Sim::new(Options {
+            scale: 50.0,
+            ..Options::default()
+        });
+        let mut d = sim.device();
+        assert_eq!(read_line(&mut d), "");
+        assert_eq!(read_line(&mut d), "Grbl 1.1h ['$' for help]");
+        d.write_all(b"G1 X10 F1000\n").unwrap();
+        assert_eq!(read_line(&mut d), "ok");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while sim.stats().state != "Idle" || sim.stats().mpos[0] != 10.0 {
+            assert!(Instant::now() < deadline, "{:?}", sim.stats());
+            let _ = d.read(&mut [0u8; 64]);
+        }
+        d.write_all(b"?").unwrap();
+        let status = read_line(&mut d);
+        assert!(
+            status.starts_with("<Idle|MPos:10.000,0.000,0.000|"),
+            "{status}"
+        );
+        d.write_all(b"G1 X0\nM6\n").unwrap();
+        assert_eq!(read_line(&mut d), "ok");
+        assert_eq!(read_line(&mut d), "error:20");
+    }
+
+    #[test]
+    fn overflow_is_counted() {
+        let sim = Sim::new(Options::default());
+        let mut d = sim.device();
+        d.write_all(&[b'G'; 130]).unwrap();
+        assert_eq!(sim.stats().overflows, 3);
+        assert_eq!(sim.stats().max_rx, 127);
+    }
+
+    #[test]
+    fn stuck_hold_reports_moving() {
+        let sim = Sim::new(Options::default());
+        let mut d = sim.device();
+        d.write_all(b"G1 X10 F600\n").unwrap();
+        let _ = d.read(&mut [0u8; 64]);
+        sim.stick_hold(true);
+        d.write_all(b"!").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = d.read(&mut [0u8; 256]);
+        assert_eq!(sim.stats().state, "Hold:1");
     }
 }

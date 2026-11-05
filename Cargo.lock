@@ -1712,7 +1712,6 @@ dependencies = [
  "glutin-winit",
  "log",
  "raw-window-handle",
- "rustix 1.1.6",
  "serialport",
  "winit",
 ]
