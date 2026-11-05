@@ -1,3 +1,4 @@
+pub mod config;
 pub mod dialect;
 pub mod gcode;
 pub mod log;
