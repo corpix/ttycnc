@@ -255,6 +255,8 @@ impl App {
         log::debug!("action {action:?}");
         match action {
             Action::RefreshMacros => self.refresh_macros(),
+            Action::BuiltinMacros => self.macros.select_group(super::macros::Group::Builtin),
+            Action::UserMacros => self.macros.select_group(super::macros::Group::User),
             Action::Screen(s) => self.screen = s,
             Action::NextScreen => self.screen = self.screen.next(1),
             Action::PrevScreen => self.screen = self.screen.next(-1),
@@ -436,7 +438,7 @@ impl App {
         match self.screen {
             Screen::Files => self.browser.move_by(delta),
             Screen::Macros => {
-                let last = self.macros.entries.len().saturating_sub(1) as isize;
+                let last = self.macros.entry_count().saturating_sub(1) as isize;
                 self.macros.selected =
                     (self.macros.selected as isize + delta).clamp(0, last) as usize;
             }
@@ -595,6 +597,9 @@ impl App {
                     .stroke(egui::Stroke::NONE)
                     .sense(egui::Sense::hover()),
             );
+            if self.screen == Screen::Macros {
+                self.macro_tabs(ui);
+            }
             let file = self
                 .loaded
                 .as_ref()

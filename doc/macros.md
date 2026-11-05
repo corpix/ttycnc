@@ -1,7 +1,9 @@
 # Macros
 
 The Macros tab is beside Files. Select a macro with the arrows, then press
-Enter or Run. F5 refreshes the list. Output and errors stay in the run log.
+Enter or Run. The Built-in and User tabs sit beside the machine status at the
+top; b and u select them. F5 refreshes user files. Output and errors stay in
+the run log.
 
 Probe Z is built in. Put your own `.rhai` and `.nc` files in
 `~/.config/ttycnc/macros/`. With `XDG_CONFIG_HOME` or `--config`, the macros

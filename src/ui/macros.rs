@@ -3,17 +3,56 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::machine::Snapshot;
 use crate::macros::{Reply, Request, Running, Value, Widget, Window};
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group {
+    #[default]
+    Builtin,
+    User,
+}
+
+impl Group {
+    fn contains(self, entry: &crate::macros::catalog::Entry) -> bool {
+        matches!(
+            (self, &entry.source),
+            (Self::Builtin, crate::macros::catalog::Source::Builtin(_))
+                | (Self::User, crate::macros::catalog::Source::File(_))
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct MacroUi {
     pub running: Option<Running>,
     pub entries: Vec<crate::macros::catalog::Entry>,
     pub selected: usize,
+    pub group: Group,
     window: Option<Window>,
     values: BTreeMap<String, Value>,
     pub log: VecDeque<String>,
 }
 
 impl MacroUi {
+    pub fn select_group(&mut self, group: Group) {
+        if self.group != group {
+            self.group = group;
+            self.selected = 0;
+        }
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| self.group.contains(e))
+            .count()
+    }
+
+    fn selected_entry(&self) -> Option<&crate::macros::catalog::Entry> {
+        self.entries
+            .iter()
+            .filter(|e| self.group.contains(e))
+            .nth(self.selected)
+    }
+
     pub fn note(&mut self, text: String) {
         log::info!("macro: {text}");
         if self.log.len() == 200 {
@@ -229,20 +268,40 @@ fn widgets(
 }
 
 impl super::app::App {
+    pub(super) fn macro_tabs(&mut self, ui: &mut egui::Ui) {
+        for (group, label, key) in [
+            (Group::Builtin, "Built-in", "b"),
+            (Group::User, "User", "u"),
+        ] {
+            if ui
+                .add(
+                    egui::Button::new(label)
+                        .shortcut_text(key)
+                        .selected(self.macros.group == group)
+                        .min_size(egui::vec2(74.0, ui.available_height())),
+                )
+                .clicked()
+            {
+                self.macros.select_group(group);
+            }
+        }
+    }
+
     pub(super) fn refresh_macros(&mut self) {
         let dir = self
             .config_path
             .parent()
             .unwrap_or(std::path::Path::new("."))
             .join("macros");
+        self.macros.entries = crate::macros::catalog::builtins();
         match crate::macros::catalog::list(&dir) {
-            Ok(entries) => self.macros.entries = entries,
+            Ok(entries) => self.macros.entries.extend(entries),
             Err(error) => self.macros.note(error),
         }
         self.macros.selected = self
             .macros
             .selected
-            .min(self.macros.entries.len().saturating_sub(1));
+            .min(self.macros.entry_count().saturating_sub(1));
     }
 
     pub(super) fn run_macro(&mut self) {
@@ -252,7 +311,7 @@ impl super::app::App {
         {
             return self.notify("a macro or job is already running");
         }
-        let Some(entry) = self.macros.entries.get(self.macros.selected).cloned() else {
+        let Some(entry) = self.macros.selected_entry().cloned() else {
             return;
         };
         if let Some(path) = entry.gcode() {
@@ -289,7 +348,7 @@ impl super::app::App {
                 && self.snap.state() == Some(&crate::dialect::State::Idle);
             if ui
                 .add_enabled(
-                    can_run && !self.macros.entries.is_empty(),
+                    can_run && self.macros.entry_count() > 0,
                     egui::Button::new("Run (Enter)"),
                 )
                 .clicked()
@@ -304,13 +363,13 @@ impl super::app::App {
             ui.vertical(|ui| {
                 ui.set_width(165.0);
                 egui::ScrollArea::vertical().id_salt("macro-list").show(ui, |ui| {
-                    for (i, entry) in self.macros.entries.iter().enumerate() {
+                    for (i, entry) in self.macros.entries.iter().filter(|e| self.macros.group.contains(e)).enumerate() {
                         let selected = self.macros.selected == i;
                         let r = ui.add(egui::Button::selectable(selected, &entry.name).min_size(egui::vec2(ui.available_width(), 32.0)));
                         if selected { r.scroll_to_me(None); }
                         if r.clicked() { self.macros.selected = i; }
                     }
-                    if self.macros.entries.is_empty() { ui.label("Place .rhai or .nc files in the macros directory beside ttycnc.conf."); }
+                    if self.macros.entry_count() == 0 { ui.label("Place .rhai or .nc files in the macros directory beside ttycnc.conf."); }
                 });
             });
             ui.separator();
@@ -319,5 +378,34 @@ impl super::app::App {
                 for line in &self.macros.log { ui.label(line); }
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_select_only_their_own_entries() {
+        let mut ui = MacroUi {
+            entries: crate::macros::catalog::builtins(),
+            ..MacroUi::default()
+        };
+        let builtins = ui.entry_count();
+        assert!(builtins > 0);
+        ui.entries.push(crate::macros::catalog::Entry {
+            name: "custom.rhai".into(),
+            source: crate::macros::catalog::Source::File("custom.rhai".into()),
+        });
+        assert_eq!(ui.entry_count(), builtins);
+        assert!(!ui.selected_entry().unwrap().name.contains("(built-in)"));
+        ui.select_group(Group::User);
+        assert_eq!(ui.entry_count(), 1);
+        assert_eq!(ui.selected_entry().unwrap().name, "custom.rhai");
+        ui.select_group(Group::Builtin);
+        assert!(matches!(
+            ui.selected_entry().unwrap().source,
+            crate::macros::catalog::Source::Builtin(_)
+        ));
     }
 }

@@ -45,11 +45,15 @@ impl Entry {
     }
 }
 
-pub fn list(dir: &Path) -> Result<Vec<Entry>, String> {
-    let mut entries = vec![Entry {
-        name: "Probe Z (built-in)".into(),
+pub fn builtins() -> Vec<Entry> {
+    vec![Entry {
+        name: "Probe Z".into(),
         source: Source::Builtin(super::PROBE_Z),
-    }];
+    }]
+}
+
+pub fn list(dir: &Path) -> Result<Vec<Entry>, String> {
+    let mut entries = Vec::new();
     let read = match std::fs::read_dir(dir) {
         Ok(read) => read,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(entries),
@@ -87,8 +91,7 @@ mod tests {
         std::fs::write(dir.join("a.rhai"), "print(1);").unwrap();
         std::fs::write(dir.join("b.nc"), "G0 X1").unwrap();
         std::fs::write(dir.join("ignored.txt"), "").unwrap();
-        let all = list(&dir).unwrap();
-        let entries = &all[1..];
+        let entries = list(&dir).unwrap();
         assert_eq!(
             entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             ["a.rhai", "b.nc"]

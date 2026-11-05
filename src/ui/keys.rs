@@ -44,6 +44,8 @@ impl Screen {
 pub enum Action {
     Screen(Screen),
     RefreshMacros,
+    BuiltinMacros,
+    UserMacros,
     NextScreen,
     PrevScreen,
     JogStep { axis: usize, sign: f64 },
@@ -198,6 +200,8 @@ pub fn map(
             }
         }
         Screen::Macros => match key {
+            Key::B => Some(Action::BuiltinMacros),
+            Key::U => Some(Action::UserMacros),
             Key::ArrowUp => Some(Action::Up),
             Key::ArrowDown => Some(Action::Down),
             Key::PageUp => Some(Action::PageUp),
