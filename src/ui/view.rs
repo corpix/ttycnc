@@ -50,6 +50,16 @@ impl Projection {
         Self::ALL[(i + 1) % Self::ALL.len()]
     }
 
+    pub fn toward_viewer(self) -> [f32; 3] {
+        match self {
+            Self::Top => [0.0, 0.0, 1.0],
+            Self::Bottom => [0.0, 0.0, -1.0],
+            Self::Left => [-1.0, 0.0, 0.0],
+            Self::Right => [1.0, 0.0, 0.0],
+            Self::Iso => [1.0, -1.0, 1.0],
+        }
+    }
+
     pub fn project(self, [x, y, z]: [f32; 3]) -> [f32; 2] {
         match self {
             Self::Top => [x, y],
@@ -62,6 +72,98 @@ impl Projection {
             ],
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Front,
+    Back,
+}
+
+impl Face {
+    const ALL: [(Face, [f32; 3]); 6] = [
+        (Face::Top, [0.0, 0.0, 1.0]),
+        (Face::Bottom, [0.0, 0.0, -1.0]),
+        (Face::Left, [-1.0, 0.0, 0.0]),
+        (Face::Right, [1.0, 0.0, 0.0]),
+        (Face::Front, [0.0, -1.0, 0.0]),
+        (Face::Back, [0.0, 1.0, 0.0]),
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Top => "TOP",
+            Self::Bottom => "BOTTOM",
+            Self::Left => "LEFT",
+            Self::Right => "RIGHT",
+            Self::Front => "FRONT",
+            Self::Back => "BACK",
+        }
+    }
+
+    fn projection(self) -> Option<Projection> {
+        match self {
+            Self::Top => Some(Projection::Top),
+            Self::Bottom => Some(Projection::Bottom),
+            Self::Left => Some(Projection::Left),
+            Self::Right => Some(Projection::Right),
+            Self::Front | Self::Back => None,
+        }
+    }
+}
+
+pub struct CubeFace {
+    pub face: Face,
+    pub facing: f32,
+    pub corners: [[f32; 2]; 4],
+}
+
+pub fn cube(projection: Projection) -> Vec<CubeFace> {
+    let v = projection.toward_viewer();
+    let mut faces: Vec<CubeFace> = Face::ALL
+        .iter()
+        .filter_map(|&(face, n)| {
+            let facing = n[0] * v[0] + n[1] * v[1] + n[2] * v[2];
+            if facing <= 1e-3 {
+                return None;
+            }
+            let k = n.iter().position(|c| *c != 0.0)?;
+            let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(p, q)| {
+                let mut c = n;
+                c[a] = p;
+                c[b] = q;
+                projection.project(c)
+            });
+            Some(CubeFace {
+                face,
+                facing,
+                corners,
+            })
+        })
+        .collect();
+    faces.sort_by(|a, b| a.facing.total_cmp(&b.facing));
+    faces
+}
+
+fn inside(point: Pos2, polygon: &[Pos2]) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        let cross = (b - a).x * (point - a).y - (b - a).y * (point - a).x;
+        if cross != 0.0 {
+            if sign != 0.0 && cross.signum() != sign {
+                return false;
+            }
+            sign = cross.signum();
+        }
+    }
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -312,7 +414,60 @@ impl App {
             );
         }
 
+        self.view_cube(ui, rect);
         self.zoom_controls(ui, rect, response.hovered());
+    }
+
+    fn view_cube(&mut self, ui: &mut Ui, rect: Rect) {
+        let size = 64.0;
+        let area = Rect::from_min_size(
+            rect.left_bottom() + egui::vec2(4.0, -4.0 - size),
+            egui::vec2(size, size),
+        );
+        let faces = cube(self.view_projection);
+        let extent = faces
+            .iter()
+            .flat_map(|f| f.corners)
+            .fold(0.0f32, |m, [u, v]| m.max(u.abs()).max(v.abs()));
+        let scale = (size / 2.0 - 2.0) / extent.max(1e-3);
+        let c = area.center();
+        let to_screen = |[u, v]: [f32; 2]| Pos2::new(c.x + u * scale, c.y - v * scale);
+        let response = ui.interact(area, ui.scope_id().with("view cube"), Sense::click());
+        let painter = ui.painter();
+        let best = faces.last().map(|f| f.face);
+        let mut picked = None;
+        for f in &faces {
+            let points: Vec<Pos2> = f.corners.iter().map(|p| to_screen(*p)).collect();
+            let fill = if Some(f.face) == best {
+                Color32::from_gray(80)
+            } else {
+                Color32::from_gray(50)
+            };
+            if response.clicked()
+                && let Some(pointer) = response.interact_pointer_pos()
+                && inside(pointer, &points)
+            {
+                picked = Some(f.face);
+            }
+            let center = points.iter().fold(egui::Vec2::ZERO, |s, p| s + p.to_vec2()) / 4.0;
+            let width = Rect::from_points(&points).width();
+            painter.add(Shape::convex_polygon(
+                points,
+                fill,
+                Stroke::new(1.0, Color32::from_gray(150)),
+            ));
+            let font = egui::FontId::proportional(9.0);
+            let color = Color32::from_gray(220);
+            let mut galley = painter.layout_no_wrap(f.face.label().into(), font.clone(), color);
+            if galley.size().x > width - 6.0 {
+                galley = painter.layout_no_wrap(f.face.label()[..1].into(), font, color);
+            }
+            let at = center.to_pos2() - galley.size() / 2.0;
+            painter.galley(at, galley, color);
+        }
+        if let Some(projection) = picked.and_then(Face::projection) {
+            self.act(Action::Projection(projection));
+        }
     }
 
     fn zoom_controls(&mut self, ui: &mut Ui, rect: Rect, hovered: bool) {
@@ -405,6 +560,36 @@ mod tests {
         assert!(zu == 0.0 && zv > 0.0);
         assert!((xu.hypot(xv) - yu.hypot(yv)).abs() < 1e-6);
         assert!((xu.hypot(xv) - zv).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cube_shows_the_faces_toward_the_viewer() {
+        let faces = |p| cube(p).iter().map(|f| f.face).collect::<Vec<_>>();
+        assert_eq!(faces(Projection::Top), vec![Face::Top]);
+        assert_eq!(faces(Projection::Bottom), vec![Face::Bottom]);
+        assert_eq!(faces(Projection::Left), vec![Face::Left]);
+        let mut iso = faces(Projection::Iso);
+        iso.sort_by_key(|f| *f as u8);
+        assert_eq!(iso, vec![Face::Top, Face::Right, Face::Front]);
+        let top = &cube(Projection::Top)[0];
+        assert_eq!(top.corners.map(|[u, v]| (u, v)).len(), 4);
+        assert!(
+            top.corners
+                .iter()
+                .all(|[u, v]| u.abs() == 1.0 && v.abs() == 1.0)
+        );
+    }
+
+    #[test]
+    fn point_in_face() {
+        let square = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 0.0),
+            Pos2::new(10.0, 10.0),
+            Pos2::new(0.0, 10.0),
+        ];
+        assert!(inside(Pos2::new(5.0, 5.0), &square));
+        assert!(!inside(Pos2::new(15.0, 5.0), &square));
     }
 
     #[test]
