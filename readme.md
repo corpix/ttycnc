@@ -1,88 +1,70 @@
 # ttycnc
 
-CNC controller for Grbl, made for small screens like the 480x272 PocketCHIP.
-It streams G-code to Grbl 1.1 by character counting, jogs, sets work zero,
-homes, and runs jobs with feed hold, stop and overrides. Everything works from
-the keyboard; touch works too.
+ttycnc is a small control panel for CNC machines that run Grbl. It talks to the
+machine over USB serial: you jog the spindle around, set the work zero, open a
+G-code file and run it, with feed hold, stop and overrides at hand.
 
-## usage
+It is made for tiny screens and a keyboard. The target is a PocketC.H.I.P.
+(480x272 screen, small keyboard) attached to a Two Trees TTC450 desktop CNC, so
+the machine can be driven without a laptop next to it. It should work with any
+Grbl 1.1 machine and any Linux box with X11 and OpenGL ES 2.0.
+
+## Screens
+
+| | |
+|---|---|
+| ![Jog](doc/screenshots/jog.png) | ![Files](doc/screenshots/files.png) |
+| **Jog**: position, step size, jog pad, home, unlock, work zero. | **Files**: pick a file, see its size, run time and anything Grbl would reject. |
+| ![Run](doc/screenshots/run.png) | ![View](doc/screenshots/view.png) |
+| **Run**: progress, time left, hold, stop, feed and spindle overrides. | **View**: the toolpath from above, what is already cut, where the tool is. |
+
+A Device screen picks the serial port and holds the jog settings.
+
+## Using it
 
 ```console
-$ ttycnc                      # connects to the only /dev/ttyUSB* or /dev/ttyACM*
+$ ttycnc                          # connects to the only /dev/ttyUSB* or /dev/ttyACM*
 $ ttycnc --port /dev/ttyUSB0 --dir ~/gcode
-$ ttycnc --port Simulator     # simulated Grbl, no machine needed
-$ ttycnc --windowed           # not fullscreen, for development
+$ ttycnc --port Simulator         # a simulated machine, nothing moves
 ```
 
-Settings (port, jog step sizes and feeds, start directory) are kept in
-`$XDG_CONFIG_HOME/ttycnc/ttycnc.conf` and can be changed on the Device screen.
+Everything is on the keyboard, and the buttons are large enough for a finger.
+The keys you need most:
 
-## keys
+| key                 | what it does                                   |
+|---------------------|------------------------------------------------|
+| Tab                 | next screen                                    |
+| arrows, PgUp/PgDn   | jog X/Y, Z by one step (hold Shift to keep moving) |
+| 1-9                 | step size                                      |
+| 0                   | set work zero here                             |
+| h, u                | home, unlock after an alarm                    |
+| Enter               | open a file, start the job                     |
+| Space               | feed hold / resume                             |
+| Esc                 | stop                                           |
+| [ ]                 | feed override on Run, zoom on View             |
 
-| where    | key                     | action                                  |
-|----------|-------------------------|-----------------------------------------|
-| anywhere | Tab, Shift+Tab          | next, previous screen                   |
-| anywhere | Space                   | feed hold / resume                      |
-| anywhere | Esc                     | stop (asks first while a job runs)      |
-| Jog      | arrows                  | jog X and Y by one step                 |
-| Jog      | PgUp/PgDn, = and -      | jog Z by one step                       |
-| Jog      | Shift + jog key         | jog while the key is held               |
-| Jog      | 1-9                     | step size                               |
-| Jog      | 0, x, y, z              | work zero on all axes, on one axis      |
-| Jog      | g                       | go to work zero                         |
-| Jog      | h, u, r, k              | home, unlock, soft reset, check mode    |
-| Files    | Up/Down, PgUp/PgDn      | select                                  |
-| Files    | Enter, Backspace        | open folder or load file, parent folder |
-| Run      | Enter or s              | start the loaded file                   |
-| Run      | [ ]                     | feed override -10% / +10%               |
-| Run      | ; '                     | spindle override -10% / +10%            |
-| Run      | 1 2 3                   | rapid override 25 / 50 / 100%           |
-| Run      | \                       | reset all overrides                     |
-| View     | jog keys, 1-9, Shift    | jog as on the Jog screen                |
-| View     | ] [ \                   | zoom in, zoom out, fit the whole file   |
-| Device   | Up/Down, Enter, d       | select port, connect, close             |
-| dialogs  | Enter, Esc              | the choices named on the buttons        |
+Settings live in `~/.config/ttycnc/ttycnc.conf`.
 
-The View screen draws the loaded file from above: rapids dim, cuts light,
-lines Grbl has already acknowledged green, the work origin as a yellow cross
-and the tool as a red marker (hollow when it is outside the drawing). Zoomed
-in, the view stays centered on the tool; the buttons in its corner, the mouse
-wheel and a pinch zoom too.
+## How it treats the machine
 
-The Device screen lists serial ports as they appear and disappear, plus the
-simulator. While connecting it shows the phase and the last lines exchanged
-with the controller, and warns when another program has the port open.
+- G-code is streamed as fast as Grbl's input buffer allows, so short arc
+  segments do not stall.
+- Stop first holds the feed and waits until the machine stands still, then
+  resets Grbl, so the position is not lost. If the machine does not settle, it
+  asks before resetting.
+- An error in the middle of a job pauses it and asks whether to go on.
+- The work position is read from Grbl's reports; settings are never rewritten
+  to get it.
 
-On the touch pad, a tap jogs one step and holding a direction for 0.4 s jogs
-until it is released.
+## Building
 
-## how it drives the machine
-
-- Lines are sent while they fit Grbl's 127 byte receive buffer; `ok` and
-  `error:N` acknowledge a line, `ALARM:N` never does.
-- An `error:N` during a job holds the machine and asks to resume or stop.
-- Stop and soft reset during motion send a feed hold, wait for `Hold:0` or
-  `Idle`, then reset and read the position back. If the machine does not settle
-  within 3 s, ttycnc shows what it reports and asks before resetting.
-- Continuous jogs keep a few short `$J` increments queued and send jog cancel
-  once they are all acknowledged.
-- Work position comes from the `WCO` reports; `$10` is never written.
-
-## development
+Development uses nix.
 
 ```console
 $ nix develop
-$ just fmt
-$ just lint
 $ just test
-$ just build-armv7l
+$ just build-armv7l     # the PocketC.H.I.P. build
 ```
 
-The tests run the engine against the simulator in `src/sim`. To look at the UI
-without a screen:
-
-```console
-$ Xvfb :91 -screen 0 480x272x24 &
-$ DISPLAY=:91 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe \
-    MESA_GLES_VERSION_OVERRIDE=2.0 cargo run -- --port Simulator
-```
+The tests run against a Grbl simulator built into ttycnc, the same one
+`--port Simulator` uses.
