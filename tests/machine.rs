@@ -420,3 +420,61 @@ fn connects_when_homing_locks_the_controller() {
     });
     assert_eq!(s.link, Link::Ready);
 }
+
+#[test]
+fn sends_single_lines_and_reports_them() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    rig.handle.send(Command::Send {
+        id: 1,
+        line: "g1 x2 f600".into(),
+    });
+    rig.handle.send(Command::Send {
+        id: 2,
+        line: "M6".into(),
+    });
+    rig.handle.send(Command::Send {
+        id: 3,
+        line: "G1 X(".into(),
+    });
+    let done = |id: u64| {
+        move |_: &Snapshot, e: &[Event]| {
+            e.iter()
+                .any(|e| matches!(e, Event::LineDone { id: i, .. } if *i == id))
+        }
+    };
+    rig.wait(Duration::from_secs(5), done(1));
+    rig.wait(Duration::from_secs(5), done(2));
+    rig.wait(Duration::from_secs(5), done(3));
+    let result = |id: u64| {
+        rig.events.iter().find_map(|e| match e {
+            Event::LineDone { id: i, error } if *i == id => Some(error.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(result(1), Some(None));
+    assert!(result(2).unwrap().unwrap().starts_with("error 20"));
+    assert!(result(3).unwrap().unwrap().contains("no number"));
+    rig.wait(Duration::from_secs(5), |s, _| {
+        s.mpos.is_some_and(|m| close(m, [2.0, 0.0, 0.0]))
+    });
+    assert!(
+        rig.sim
+            .stats()
+            .events
+            .contains(&SimEvent::Line("G1X2F600".into()))
+    );
+}
+
+#[test]
+fn lines_are_refused_while_a_job_runs() {
+    let (mut rig, _) = stop_rig();
+    rig.handle.send(Command::Send {
+        id: 7,
+        line: "G0 X0".into(),
+    });
+    rig.wait(Duration::from_secs(5), |_, e| {
+        e.iter()
+            .any(|e| matches!(e, Event::LineDone { id: 7, error: Some(m) } if m.contains("busy")))
+    });
+}

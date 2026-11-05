@@ -25,6 +25,7 @@ const JOG_AHEAD: f64 = 3.0;
 #[derive(Debug)]
 pub enum Command {
     Connect(String),
+    Send { id: u64, line: String },
     Attach { name: String, device: Device },
     Disconnect,
     Jog { delta: [f64; 3], feed: f64 },
@@ -74,6 +75,10 @@ pub enum Event {
     Notice(String),
     StopStalled {
         waited: f64,
+    },
+    LineDone {
+        id: u64,
+        error: Option<String>,
     },
 }
 
@@ -138,6 +143,7 @@ impl Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tag {
     Job(usize),
+    Line(u64),
     Jog,
     Settings,
     ParserState,
@@ -368,6 +374,7 @@ impl Engine {
     }
 
     fn lost(&mut self, why: String) {
+        self.drop_lines(true, "the connection was lost");
         if self.conn.take().is_none() {
             return;
         }
@@ -404,6 +411,7 @@ impl Engine {
                 self.want = None;
                 self.attach(&name, device.0);
             }
+            Command::Send { id, line } => self.send_line(id, line),
             Command::Disconnect => {
                 self.want = None;
                 self.lost("disconnected".into());
@@ -587,6 +595,7 @@ impl Engine {
         }
         self.jog = None;
         self.stall = None;
+        self.drop_lines(false, "stopped");
         if let Some(conn) = self.conn.as_mut() {
             conn.outbox.clear();
         }
@@ -596,6 +605,7 @@ impl Engine {
     fn reset_now(&mut self) {
         self.realtime(Realtime::Reset);
         self.jog = None;
+        self.drop_lines(false, "stopped");
         if let Some(conn) = self.conn.as_mut() {
             conn.outbox.clear();
         }
@@ -612,6 +622,57 @@ impl Engine {
         log::trace!("> {r:?}");
         if let Err(err) = conn.port.write_all(&[byte]) {
             self.lost(format!("write: {err}"));
+        }
+    }
+
+    fn drop_lines(&mut self, in_flight: bool, why: &str) {
+        let Some(conn) = self.conn.as_ref() else {
+            return;
+        };
+        let mut ids: Vec<u64> = conn
+            .outbox
+            .iter()
+            .filter_map(|(_, tag)| match tag {
+                Tag::Line(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        if in_flight {
+            ids.extend(conn.queue.tags().filter_map(|tag| match tag {
+                Tag::Line(id) => Some(*id),
+                _ => None,
+            }));
+        }
+        for id in ids {
+            self.emit(Event::LineDone {
+                id,
+                error: Some(format!("dropped: {why}")),
+            });
+        }
+    }
+
+    fn send_line(&mut self, id: u64, line: String) {
+        let busy = !self.ready() || !self.run.is_idle() || self.jog.is_some();
+        let text = if line.trim_start().starts_with('$') {
+            Ok(line.trim().to_string())
+        } else {
+            crate::gcode::parse(&line)
+                .map(|b| b.text)
+                .map_err(|e| e.to_string())
+        };
+        let budget = self.dialect().map(|d| d.rx_buffer()).unwrap_or(0);
+        let checked = match text {
+            _ if busy => Err("the machine is busy or not connected".to_string()),
+            Ok(t) if t.is_empty() => Err("the line has no G-code".to_string()),
+            Ok(t) if t.len() + 1 > budget => Err("the line is too long".to_string()),
+            other => other,
+        };
+        match checked {
+            Ok(text) => self.queue_line(text, Tag::Line(id)),
+            Err(error) => self.emit(Event::LineDone {
+                id,
+                error: Some(error),
+            }),
         }
     }
 
@@ -708,6 +769,7 @@ impl Engine {
     }
 
     fn banner(&mut self, name: &str, version: &str) {
+        self.drop_lines(true, "the controller was reset");
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
@@ -823,6 +885,10 @@ impl Engine {
                     self.emit(Event::Connected { dialect, version });
                 }
             }
+            Tag::Line(id) => {
+                let error = error.zip(text).map(|(c, t)| format!("error {c}: {t}"));
+                self.emit(Event::LineDone { id, error });
+            }
             Tag::Jog | Tag::System => {
                 if let (Some(code), Some(text)) = (error, text) {
                     self.emit(Event::Error {
@@ -842,6 +908,7 @@ impl Engine {
             .unwrap_or("alarm")
             .to_string();
         self.jog = None;
+        self.drop_lines(false, "alarm");
         if let Some(conn) = self.conn.as_mut() {
             conn.outbox.clear();
         }

@@ -178,6 +178,7 @@ impl App {
                 Event::Rejected(why) => self.notify(why),
                 Event::Notice(text) => self.notify(text),
                 Event::StopStalled { waited } => self.dialog = Some(Dialog::StopStalled { waited }),
+                Event::LineDone { .. } => {}
             }
         }
         if matches!(self.dialog, Some(Dialog::JobError { .. }))
