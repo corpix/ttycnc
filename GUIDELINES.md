@@ -41,3 +41,5 @@ These are the shared project instructions for automated coding agents.
 - Development runs under nix: `nix develop` gives the toolchain, `just` the tasks.
 - `just fmt` formats everything, `just lint` must pass before a commit.
 - The target is armv7l (NextThing CHIP); build it with `just build-armv7l`.
+- Sample and fixture G-code lives in `tests/data/`; tests and `just screenshots`
+  load it from there. Do not add other G-code directories.

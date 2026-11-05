@@ -1,4 +1,4 @@
-(Metric pocket toolpath for README screenshots)
+(Metric pocket toolpath)
 G21 G90 G17
 G0 Z5
 G0 X0 Y0

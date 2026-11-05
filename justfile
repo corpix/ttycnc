@@ -42,7 +42,7 @@ screenshots:
   }
 
   mkdir -p "$work/gcode" "$work/config" "$work/data"
-  cp scripts/screenshot.nc "$work/gcode/pocket.nc"
+  cp tests/data/pocket.nc "$work/gcode/"
   Xvfb -displayfd 3 -screen 0 480x272x24 -nolisten tcp 3>"$work/display" >>"$log" 2>&1 &
   x_pid=$!
   for ((i = 0; i < 100; i++)); do
