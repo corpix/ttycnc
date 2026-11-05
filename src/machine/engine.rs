@@ -27,19 +27,50 @@ const JOG_AHEAD: f64 = 3.0;
 pub enum Command {
     Connect(String),
     Subscribe(Sender<Event>),
-    Send { id: u64, line: String },
-    Attach { name: String, device: Device },
+    BeginMacro {
+        id: u64,
+        name: String,
+        reply: Sender<bool>,
+    },
+    MacroSend {
+        owner: u64,
+        id: u64,
+        line: String,
+    },
+    EndMacro {
+        id: u64,
+        stop: bool,
+    },
+    Send {
+        id: u64,
+        line: String,
+    },
+    Attach {
+        name: String,
+        device: Device,
+    },
     Disconnect,
-    Jog { delta: [f64; 3], feed: f64 },
-    JogStart { direction: [f64; 3], feed: f64 },
+    Jog {
+        delta: [f64; 3],
+        feed: f64,
+    },
+    JogStart {
+        direction: [f64; 3],
+        feed: f64,
+    },
     JogStop,
-    GoToZero { feed: f64 },
+    GoToZero {
+        feed: f64,
+    },
     SetZero([bool; 3]),
     Home,
     Unlock,
     Reset,
     CheckMode,
-    Start { name: String, program: Arc<Program> },
+    Start {
+        name: String,
+        program: Arc<Program>,
+    },
     Hold,
     Resume,
     Stop,
@@ -133,6 +164,7 @@ pub struct Snapshot {
     pub overrides: Overrides,
     pub run: RunView,
     pub job: Option<JobView>,
+    pub macro_name: Option<String>,
     pub jogging: bool,
     pub in_flight: usize,
     pub settings: BTreeMap<u16, String>,
@@ -217,6 +249,7 @@ impl Handle {
             settings: BTreeMap::new(),
             jog: None,
             stall: None,
+            macro_owner: None,
         };
         let thread = std::thread::Builder::new()
             .name("machine".into())
@@ -299,6 +332,7 @@ struct Engine {
     settings: BTreeMap<u16, String>,
     jog: Option<Continuous>,
     stall: Option<Instant>,
+    macro_owner: Option<(u64, String)>,
 }
 
 impl Engine {
@@ -414,6 +448,7 @@ impl Engine {
     }
 
     fn lost(&mut self, why: String) {
+        self.macro_owner = None;
         self.drop_lines(true, "the connection was lost");
         if self.conn.take().is_none() {
             return;
@@ -433,7 +468,72 @@ impl Engine {
 
     fn command(&mut self, command: Command) {
         log::debug!("command {command:?}");
+        if self.macro_owner.is_some()
+            && matches!(
+                command,
+                Command::Start { .. }
+                    | Command::Send { .. }
+                    | Command::Jog { .. }
+                    | Command::JogStart { .. }
+                    | Command::GoToZero { .. }
+                    | Command::SetZero(_)
+                    | Command::Home
+                    | Command::Unlock
+                    | Command::CheckMode
+            )
+        {
+            if let Command::Send { id, .. } = command {
+                self.emit(Event::LineDone {
+                    id,
+                    error: Some("a macro is running".into()),
+                });
+            } else {
+                self.reject("a macro is running");
+            }
+            return;
+        }
         match command {
+            Command::BeginMacro { id, name, reply } => {
+                let free = self.macro_owner.is_none()
+                    && self.can_move()
+                    && self.jog.is_none()
+                    && self
+                        .conn
+                        .as_ref()
+                        .is_some_and(|c| c.outbox.is_empty() && c.queue.used() == 0);
+                if free {
+                    self.macro_owner = Some((id, name));
+                }
+                if reply.send(free).is_err() && free {
+                    self.macro_owner = None;
+                }
+            }
+            Command::MacroSend { owner, id, line } => {
+                if self
+                    .macro_owner
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == owner)
+                {
+                    self.send_line(id, line);
+                } else {
+                    self.emit(Event::LineDone {
+                        id,
+                        error: Some("macro is no longer active".into()),
+                    });
+                }
+            }
+            Command::EndMacro { id, stop } => {
+                if self
+                    .macro_owner
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == id)
+                {
+                    if stop {
+                        self.begin_stop();
+                    }
+                    self.macro_owner = None;
+                }
+            }
             Command::Connect(path) => {
                 if self.conn.is_some() {
                     self.lost("reconnecting".into());
@@ -607,6 +707,9 @@ impl Engine {
     }
 
     fn stop(&mut self) {
+        if self.macro_owner.take().is_some() {
+            return self.begin_stop();
+        }
         let still = self.state().is_some_and(State::is_still);
         match self.run {
             Run::Idle if still => {}
@@ -631,6 +734,7 @@ impl Engine {
     }
 
     fn begin_stop(&mut self) {
+        self.macro_owner = None;
         if !matches!(self.run, Run::Holding(..)) {
             self.realtime(Realtime::Hold);
         }
@@ -644,6 +748,7 @@ impl Engine {
     }
 
     fn reset_now(&mut self) {
+        self.macro_owner = None;
         self.realtime(Realtime::Reset);
         self.jog = None;
         self.drop_lines(false, "stopped");
@@ -1160,6 +1265,7 @@ impl Engine {
                 Run::Stopping { .. } => RunView::Stopping,
             },
             job,
+            macro_name: self.macro_owner.as_ref().map(|(_, name)| name.clone()),
             jogging: self.jog.is_some(),
             in_flight: conn.map(|c| c.queue.used()).unwrap_or(0),
             settings: self.settings.clone(),

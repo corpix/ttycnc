@@ -1,0 +1,261 @@
+use std::time::{Duration, Instant};
+
+use ttycnc::dialect::State;
+use ttycnc::machine::{Command, Device, Handle, Link};
+use ttycnc::macros::{Request, Running, start};
+use ttycnc::sim::{Options, Sim};
+
+struct Rig {
+    sim: Sim,
+    handle: Handle,
+}
+
+impl Rig {
+    fn new(options: Options) -> Self {
+        let sim = Sim::new(options);
+        let handle = Handle::spawn(|| {});
+        handle.send(Command::Attach {
+            name: "Simulator".into(),
+            device: Device(Box::new(sim.device())),
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let s = handle.snapshot();
+            if s.link == Link::Ready && s.state() == Some(&State::Idle) && s.wpos.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no connection");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Self { sim, handle }
+    }
+
+    fn start(&self, source: &str) -> Running {
+        start("test".into(), source.into(), self.handle.remote(), || {})
+    }
+}
+
+fn finish(running: &Running, timeout: Duration) -> (Result<(), String>, Vec<Request>) {
+    let deadline = Instant::now() + timeout;
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match running.requests.recv_timeout(left) {
+            Ok(Request::Finished(result)) => return (result, seen),
+            Ok(other) => seen.push(other),
+            Err(_) => panic!("macro did not finish; saw {seen:?}"),
+        }
+    }
+}
+
+fn options() -> Options {
+    Options {
+        scale: 20.0,
+        ..Options::default()
+    }
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.002)
+}
+
+#[test]
+fn sends_lines_and_waits_for_the_machine() {
+    let rig = Rig::new(options());
+    let running = rig.start(
+        r#"
+        fn main() {
+            send("G1 X4 Y2 F1200");
+            wait_idle();
+            let p = wpos();
+            print(`at ${p.x} ${p.y}`);
+            msg("moved");
+        }
+        "#,
+    );
+    let (result, seen) = finish(&running, Duration::from_secs(10));
+    assert_eq!(result, Ok(()));
+    assert!(
+        seen.contains(&Request::Log("at 4.0 2.0".into())),
+        "{seen:?}"
+    );
+    assert!(seen.contains(&Request::Message("moved".into())));
+    assert!(close(rig.sim.stats().mpos, [4.0, 2.0, 0.0]));
+}
+
+#[test]
+fn top_level_scripts_run_without_main() {
+    let rig = Rig::new(options());
+    let (result, _) = finish(
+        &rig.start("send(\"G0 X1\"); wait_idle();"),
+        Duration::from_secs(10),
+    );
+    assert_eq!(result, Ok(()));
+    assert!(close(rig.sim.stats().mpos, [1.0, 0.0, 0.0]));
+}
+
+#[test]
+fn probing_returns_the_trigger_point_and_sets_zero() {
+    let rig = Rig::new(Options {
+        probe_z: Some(-7.5),
+        ..options()
+    });
+    let running = rig.start(
+        r#"
+        const PLATE = 10.0;
+        fn main() {
+            let p = probe_z(-20, 300);
+            print(`hit ${p.z}`);
+            let here = wpos();
+            set_zero("Z", global::PLATE + here.z - p.z);
+            wait_idle();
+        }
+        fn on_probe(p) { print(`hook ${p.hit}`); }
+        "#,
+    );
+    let (result, seen) = finish(&running, Duration::from_secs(10));
+    assert_eq!(result, Ok(()));
+    assert!(seen.contains(&Request::Log("hit -7.5".into())), "{seen:?}");
+    assert!(seen.contains(&Request::Log("hook true".into())), "{seen:?}");
+    let stats = rig.sim.stats();
+    let contact_work_z = -7.5 - stats.wco[2];
+    assert!((contact_work_z - 10.0).abs() < 1e-3, "wco {:?}", stats.wco);
+    assert!(stats.mpos[2] < -7.5);
+    assert!(stats.events.iter().any(|e| matches!(e,
+        ttycnc::sim::SimEvent::Line(l) if l == "G90G38.2Z-20.0000F300")));
+}
+
+#[test]
+fn a_probe_miss_fails_the_macro_after_the_alarm_hook() {
+    let rig = Rig::new(Options {
+        probe_z: Some(-50.0),
+        ..options()
+    });
+    let running = rig.start(
+        r#"
+        fn main() { probe_z(-3, 600); print("unreachable"); }
+        fn on_alarm(code, text) { print(`alarm hook ${code}`); }
+        "#,
+    );
+    let (result, seen) = finish(&running, Duration::from_secs(10));
+    assert!(result.unwrap_err().contains("alarm 5"));
+    assert!(
+        seen.contains(&Request::Log("alarm hook 5".into())),
+        "{seen:?}"
+    );
+    assert!(!seen.contains(&Request::Log("unreachable".into())));
+}
+
+#[test]
+fn hooks_see_state_and_pin_changes() {
+    let rig = Rig::new(Options {
+        probe_z: Some(-5.0),
+        scale: 1.0,
+        ..options()
+    });
+    let running = rig.start(
+        r#"
+        fn main() { probe_z(-10, 300); wait_idle(); }
+        fn on_state(before, after) { print(`state ${before}->${after}`); }
+        fn on_pins(before, after) { print(`pins ${before}->${after}`); }
+        "#,
+    );
+    let (result, seen) = finish(&running, Duration::from_secs(10));
+    assert_eq!(result, Ok(()));
+    assert!(seen.contains(&Request::Log("pins ->P".into())), "{seen:?}");
+    assert!(
+        seen.iter()
+            .any(|r| matches!(r, Request::Log(l) if l == "state Idle->Run")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn abort_ends_a_busy_loop() {
+    let rig = Rig::new(options());
+    let running = rig.start("let n = 0; loop { n += 1; }");
+    std::thread::sleep(Duration::from_millis(200));
+    running.abort();
+    let (result, _) = finish(&running, Duration::from_secs(2));
+    assert_eq!(result, Err("stopped".into()));
+}
+
+#[test]
+fn abort_ends_a_wait() {
+    let rig = Rig::new(options());
+    let running = rig.start("sleep(60);");
+    std::thread::sleep(Duration::from_millis(100));
+    running.abort();
+    let (result, _) = finish(&running, Duration::from_secs(2));
+    assert_eq!(result, Err("stopped".into()));
+}
+
+#[test]
+fn errors_name_the_line() {
+    let rig = Rig::new(options());
+    let (result, _) = finish(&rig.start("let a = 1;\nlet b = ;"), Duration::from_secs(2));
+    assert!(result.unwrap_err().contains("line 2"));
+    let rig = Rig::new(options());
+    let (result, _) = finish(
+        &rig.start("send(\"G0 X1\");\nsend(\"M6\");"),
+        Duration::from_secs(5),
+    );
+    let e = result.unwrap_err();
+    assert!(
+        e.contains("'M6' failed: error 20") && e.contains("line 2"),
+        "{e}"
+    );
+}
+
+#[test]
+fn float_sleep_is_interruptible_and_invalid_waits_fail() {
+    let rig = Rig::new(options());
+    let running = rig.start("sleep(60.0);");
+    std::thread::sleep(Duration::from_millis(100));
+    running.abort();
+    assert_eq!(
+        finish(&running, Duration::from_secs(2)).0,
+        Err("stopped".into())
+    );
+    let rig = Rig::new(options());
+    let running = rig.start("sleep(-1);");
+    assert!(
+        finish(&running, Duration::from_secs(2))
+            .0
+            .unwrap_err()
+            .contains("0..86400")
+    );
+}
+
+#[test]
+fn a_macro_excludes_other_macros_and_manual_motion() {
+    let rig = Rig::new(options());
+    let running = rig.start("print(\"ready\"); sleep(60);");
+    assert_eq!(
+        running
+            .requests
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap(),
+        Request::Log("ready".into())
+    );
+    let second = rig.start("send(\"G0 X100\");");
+    assert!(finish(&second, Duration::from_secs(2)).0.is_err());
+    let events = rig.handle.remote().subscribe();
+    rig.handle.send(Command::Jog {
+        delta: [10.0, 0.0, 0.0],
+        feed: 100.0,
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Ok(ttycnc::machine::Event::Rejected(reason)) =
+            events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            assert_eq!(reason, "a macro is running");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    running.abort();
+    assert!(finish(&running, Duration::from_secs(2)).0.is_err());
+    assert!(close(rig.sim.stats().mpos, [0.0; 3]));
+}
