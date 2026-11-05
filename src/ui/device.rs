@@ -47,6 +47,9 @@ impl App {
                     Link::Syncing => format!("{}: reading settings", self.snap.port),
                 };
                 ui.label(RichText::new(phase).small());
+                if let Some(error) = &self.snap.validation_error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, error);
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("traffic")
                     .stick_to_bottom(true)

@@ -9,6 +9,19 @@ It is made for tiny screens and a keyboard. The target is a PocketC.H.I.P.
 the machine can be driven without a laptop next to it. It should work with any
 Grbl 1.1 machine and any Linux box with X11 and OpenGL ES 2.0.
 
+**Only metric units are supported:** millimetres and millimetres per minute.
+Use G21 programs and configure Grbl for G21 mode and `$13=0` (millimetre
+reports), including its startup blocks. Inch G-code (G20) is rejected before
+sending; regenerate or convert the program to metric, including coordinates
+and feed rates. Changing just G20 to G21 does not convert the program.
+
+The shared validation engine applies this restriction to files, macro commands
+and controller configuration. A blocking failure cannot be overridden with
+“Start anyway.” An incompatible controller shows an Invalid status and a
+message on Device; motion is disabled and its position readouts are hidden.
+Configure the controller with another serial tool while ttycnc is disconnected,
+then reconnect. ttycnc does not change controller settings automatically.
+
 ## Screens
 
 | | |
@@ -60,6 +73,9 @@ Settings live in `~/.config/ttycnc/ttycnc.conf`.
   resets Grbl, so the position is not lost. If the machine does not settle, it
   asks before resetting.
 - An error in the middle of a job pauses it and asks whether to go on.
+- G-code validation checks syntax, supported controller words and codes, line
+  lengths, feed availability and arc geometry. Some controller errors still
+  require Grbl check mode or execution to detect. See [Validation](doc/validation.md).
 - The work position is read from Grbl's reports; settings are never rewritten
   to get it.
 

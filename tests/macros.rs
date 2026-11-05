@@ -104,7 +104,6 @@ fn probing_returns_the_trigger_point_and_sets_zero() {
         r#"
         const PLATE = 10.0;
         fn main() {
-            send("G20");
             let p = probe_z(-20, 300);
             print(`hit ${p.z}`);
             let here = wpos();
@@ -487,4 +486,19 @@ fn aborting_motion_holds_before_reset_and_drops_later_lines() {
         ]
     );
     assert!(!stats.events.contains(&SimEvent::Line("G0X200".into())));
+}
+
+#[test]
+fn macros_cannot_bypass_blocking_validation() {
+    let rig = Rig::new(options());
+    let running = rig.start("send(\"G20\"); send(\"G0 X1\");");
+    let error = finish(&running, Duration::from_secs(2)).0.unwrap_err();
+    assert!(error.contains("only metric"), "{error}");
+    assert!(close(rig.sim.stats().mpos, [0.0; 3]));
+    assert!(
+        !rig.sim
+            .stats()
+            .events
+            .contains(&ttycnc::sim::SimEvent::Line("G20".into()))
+    );
 }

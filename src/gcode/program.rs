@@ -14,6 +14,7 @@ pub enum Severity {
 pub struct Issue {
     pub source: usize,
     pub severity: Severity,
+    pub blocking: bool,
     pub message: String,
 }
 
@@ -65,6 +66,15 @@ pub type Check<'a> = &'a dyn Fn(&Block) -> Vec<(Severity, String)>;
 
 impl Program {
     pub fn parse(text: &str, rates: &Rates, check: Check<'_>) -> Self {
+        Self::parse_with_validator(text, rates, check, &crate::validation::Validator::default())
+    }
+
+    pub fn parse_with_validator(
+        text: &str,
+        rates: &Rates,
+        check: Check<'_>,
+        validator: &crate::validation::Validator,
+    ) -> Self {
         let mut program = Self::default();
         let mut interp = Interpreter::default();
         let mut broken = true;
@@ -82,8 +92,13 @@ impl Program {
             if block.is_empty() {
                 continue;
             }
-            for (severity, message) in check(&block) {
-                program.issue(source, severity, message);
+            for finding in validator.block(&block, check) {
+                program.issues.push(Issue {
+                    source,
+                    severity: finding.severity,
+                    blocking: finding.blocking,
+                    message: finding.message,
+                });
             }
             let step = interp.apply(&block);
             for (severity, message) in step.notes {
@@ -140,9 +155,14 @@ impl Program {
     fn issue(&mut self, source: usize, severity: Severity, message: String) {
         self.issues.push(Issue {
             source,
+            blocking: false,
             severity,
             message,
         });
+    }
+
+    pub fn blocking_issue(&self) -> Option<&Issue> {
+        self.issues.iter().find(|issue| issue.blocking)
     }
 
     pub fn errors(&self) -> usize {

@@ -22,7 +22,9 @@ live Abort button use feed hold followed by reset after the machine settles.
 
 All settings are mm or mm/min. Successful completion leaves G21, G90 and G94
 active with the spindle off. Probe helpers require Grbl's millimetre report
-setting (`$13=0`); they do not change controller settings. The UI simulator has
+setting (`$13=0`); the shared validator enforces metric-only G-code and
+controller configuration for every macro. Macros do not change controller
+settings to satisfy validation. The UI simulator has
 no contact surface by default, so probing there demonstrates a miss. The
 integration tests configure a surface and exercise successful probing.
 
@@ -69,7 +71,7 @@ extension scripts, not a substitute for reviewing motion commands.
 | `sleep(seconds)` | Interruptible delay; machine and UI events are serviced during it. |
 | `probe(axis, distance, feed)` | Probe X, Y or Z by a signed distance from the current work position. Selects G21 G90 G94 and uses G38.2. Returns `{x, y, z, hit}` in work coordinates after the machine settles. A miss fails. |
 | `probe_z(distance, feed)` | Z shorthand for `probe`. |
-| `set_zero(axis, value)` | Wait for idle, then issue G10 L20 P0 for the selected axis in the current units. |
+| `set_zero(axis, value)` | Wait for idle, then issue G10 L20 P0 for the selected axis in millimetres. |
 | `wpos()` / `mpos()` | Latest reported position as `{x, y, z}`. Fails if unknown. |
 | `state()` | Latest state name, such as `Idle`, `Run`, `Hold`, `Door`, or `Alarm`. |
 | `pins()` | Latest Grbl pin string; `P` means the probe input is active. |

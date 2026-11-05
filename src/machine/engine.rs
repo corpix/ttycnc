@@ -173,6 +173,7 @@ pub struct Snapshot {
     pub overrides: Overrides,
     pub run: RunView,
     pub job: Option<JobView>,
+    pub validation_error: Option<String>,
     pub status_sequence: u64,
     pub macro_name: Option<String>,
     pub jogging: bool,
@@ -261,6 +262,9 @@ impl Handle {
             stall: None,
             macro_owner: None,
             status_sequence: 0,
+            parser_state: None,
+            validator: crate::validation::Validator::default(),
+            controller_error: Some("controller configuration has not been validated".into()),
         };
         let thread = std::thread::Builder::new()
             .name("machine".into())
@@ -345,6 +349,9 @@ struct Engine {
     stall: Option<Instant>,
     macro_owner: Option<(u64, String)>,
     status_sequence: u64,
+    parser_state: Option<String>,
+    validator: crate::validation::Validator,
+    controller_error: Option<String>,
 }
 
 impl Engine {
@@ -404,6 +411,22 @@ impl Engine {
         self.status.as_ref().map(|s| &s.state)
     }
 
+    fn validation_error(&self) -> Option<String> {
+        self.controller_error.clone()
+    }
+
+    fn validate_controller(&mut self) {
+        self.controller_error = self
+            .validator
+            .check(crate::validation::Input::Controller {
+                settings: &self.settings,
+                parser_state: self.parser_state.as_deref(),
+            })
+            .into_iter()
+            .find(|finding| finding.blocking)
+            .map(|finding| finding.message);
+    }
+
     fn can_move(&self) -> bool {
         self.ready() && self.run.is_idle() && matches!(self.state(), Some(State::Idle | State::Jog))
     }
@@ -432,6 +455,10 @@ impl Engine {
     }
 
     fn attach(&mut self, path: &str, port: Box<dyn Port>) {
+        self.parser_state = None;
+        self.settings.clear();
+        self.wco = None;
+        self.validate_controller();
         log::info!("opened {path}");
         let now = Instant::now();
         self.conn = Some(Conn {
@@ -480,6 +507,38 @@ impl Engine {
 
     fn command(&mut self, command: Command) {
         log::debug!("command {command:?}");
+        if self.ready()
+            && let Some(error) = self.validation_error()
+            && matches!(
+                command,
+                Command::Start { .. }
+                    | Command::Send { .. }
+                    | Command::MacroSend { .. }
+                    | Command::BeginMacro { .. }
+                    | Command::Jog { .. }
+                    | Command::JogStart { .. }
+                    | Command::GoToZero { .. }
+                    | Command::SetZero(_)
+                    | Command::Home
+                    | Command::CheckMode
+                    | Command::Resume
+            )
+        {
+            match command {
+                Command::Send { id, .. } | Command::MacroSend { id, .. } => {
+                    self.emit(Event::LineDone {
+                        id,
+                        error: Some(error),
+                    })
+                }
+                Command::BeginMacro { reply, .. } => {
+                    let _ = reply.send(false);
+                    self.reject(&error);
+                }
+                _ => self.reject(&error),
+            }
+            return;
+        }
         if self.macro_owner.is_some()
             && matches!(
                 command,
@@ -698,6 +757,9 @@ impl Engine {
     }
 
     fn start(&mut self, name: String, program: Arc<Program>) {
+        if let Some(issue) = self.validator.program(&program) {
+            return self.reject(&issue.to_string());
+        }
         if !self.ready() || self.jog.is_some() {
             return self.reject("not connected or busy");
         }
@@ -817,6 +879,18 @@ impl Engine {
     }
 
     fn send_line(&mut self, id: u64, line: String) {
+        if let Some(error) = self
+            .validator
+            .command(&line)
+            .into_iter()
+            .find(|f| f.blocking)
+        {
+            self.emit(Event::LineDone {
+                id,
+                error: Some(error.message),
+            });
+            return;
+        }
         let busy = !self.ready() || !self.run.is_idle() || self.jog.is_some();
         let text = if line.trim_start().starts_with('$') {
             Ok(line.trim().to_string())
@@ -922,13 +996,18 @@ impl Engine {
             Message::Status(status) => self.status(status),
             Message::Setting(key, value) => {
                 self.settings.insert(key, value);
+                self.validate_controller();
             }
             Message::Msg(text) => self.emit(Event::Message(text)),
             Message::Probe { position, hit } => self.emit(Event::Probe {
                 mpos: position,
                 hit,
             }),
-            Message::ParserState(_) | Message::Feedback(_) => {}
+            Message::ParserState(text) => {
+                self.parser_state = Some(text);
+                self.validate_controller();
+            }
+            Message::Feedback(_) => {}
             Message::Other(text) => {
                 if !text.is_empty() {
                     log::debug!("unhandled line {text:?}");
@@ -938,6 +1017,8 @@ impl Engine {
     }
 
     fn banner(&mut self, name: &str, version: &str) {
+        self.parser_state = None;
+        self.validate_controller();
         self.cancel_macro();
         self.drop_lines(true, "the controller was reset");
         let Some(conn) = self.conn.as_mut() else {
@@ -1276,6 +1357,15 @@ impl Engine {
                 errors: job.errors,
             }
         });
+        let validation_error = self.validation_error();
+        let reports_valid = self.ready() && validation_error.is_none();
+        let mut status = self.status.clone();
+        if !reports_valid && let Some(s) = status.as_mut() {
+            s.mpos = None;
+            s.wpos = None;
+            s.wco = None;
+            s.feed = None;
+        }
         let snapshot = Snapshot {
             port: conn
                 .map(|c| c.path.clone())
@@ -1287,10 +1377,10 @@ impl Engine {
                 .map(|d| d.name().to_string())
                 .unwrap_or_default(),
             version: conn.map(|c| c.version.clone()).unwrap_or_default(),
-            status: self.status.clone(),
-            mpos: self.mpos(),
-            wpos: self.wpos(),
-            wco: self.wco,
+            status,
+            mpos: self.mpos().filter(|_| reports_valid),
+            wpos: self.wpos().filter(|_| reports_valid),
+            wco: self.wco.filter(|_| reports_valid),
             overrides: self.overrides,
             run: match &self.run {
                 Run::Idle => RunView::Idle,
@@ -1300,6 +1390,7 @@ impl Engine {
                 Run::Stopping { .. } => RunView::Stopping,
             },
             job,
+            validation_error: validation_error.filter(|_| self.ready()),
             status_sequence: self.status_sequence,
             macro_name: self.macro_owner.as_ref().map(|(_, name)| name.clone()),
             jogging: self.jog.is_some(),

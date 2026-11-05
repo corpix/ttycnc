@@ -61,6 +61,9 @@ pub fn dro() -> TextStyle {
 }
 
 pub fn state_label(snapshot: &Snapshot) -> (String, Color32) {
+    if snapshot.validation_error.is_some() {
+        return ("Invalid".into(), Color32::from_rgb(183, 28, 28));
+    }
     if snapshot.link != Link::Ready && snapshot.status.is_none() {
         let text = match snapshot.link {
             Link::Offline => "Offline",

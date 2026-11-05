@@ -12,6 +12,8 @@ pub struct Options {
     pub scale: f64,
     pub accel: f64,
     pub settings10: u8,
+    pub report_inches: bool,
+    pub inches: bool,
     pub probe_z: Option<f64>,
 }
 
@@ -22,6 +24,8 @@ impl Default for Options {
             scale: 1.0,
             accel: 200.0,
             settings10: 1,
+            report_inches: false,
+            inches: false,
             probe_z: None,
         }
     }
@@ -149,13 +153,14 @@ impl Machine {
             settings.insert(k, v.to_string());
         }
         settings.insert(10, options.settings10.to_string());
+        settings.insert(13, u8::from(options.report_inches).to_string());
         let mut m = Self {
             options,
             settings,
             mpos: [0.0; 3],
             wco: [0.0; 3],
             absolute: true,
-            inches: false,
+            inches: options.inches,
             feed: 0.0,
             speed: 0.0,
             hold: false,

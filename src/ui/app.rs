@@ -337,6 +337,9 @@ impl App {
                 let Some(loaded) = &self.loaded else {
                     return self.notify("load a file first");
                 };
+                if let Some(issue) = loaded.program.blocking_issue() {
+                    return self.notify(issue.to_string());
+                }
                 let errors = loaded.program.errors();
                 if errors > 0 {
                     self.dialog = Some(Dialog::ConfirmStart { errors });
@@ -604,6 +607,8 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let text = if let Some((text, _)) = &self.notice {
                         RichText::new(text).color(Color32::from_rgb(255, 213, 79))
+                    } else if let Some(error) = &self.snap.validation_error {
+                        RichText::new(error).color(Color32::LIGHT_RED)
                     } else {
                         let port = if self.snap.port.is_empty() {
                             "no port".to_string()

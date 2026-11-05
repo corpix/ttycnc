@@ -19,6 +19,17 @@ These are the shared project instructions for automated coding agents.
 - Comments only for what the code cannot say; the reasoning behind a change
   belongs in the commit message.
 
+## Units and Validation
+
+- ttycnc supports metric units only: millimetres and millimetres per minute.
+  Inch G-code (G20), inch controller modes and inch reports are unsupported.
+- Implement policy as rules in the shared validation engine. Keep metric-only
+  checks in its MetricOnly rule, not in UI widgets or machine command handlers.
+- Blocking validation failures cannot be overridden. Validate both loaded
+  programs and engine submissions so scripts and remote callers cannot bypass
+  the rules. Validate controller settings and parser state before allowing
+  motion. Do not silently rewrite units or controller settings.
+
 ## UI
 
 - No rounded corners. `style::apply` sets every corner radius to zero;

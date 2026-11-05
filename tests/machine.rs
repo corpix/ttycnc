@@ -532,3 +532,79 @@ fn probe_results_arrive_as_events() {
     });
     assert!(s.mpos.unwrap()[2] < -3.0);
 }
+
+#[test]
+fn blocking_validation_rejects_inch_jobs_and_commands_before_sending() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    let mut p = program("G21\nG0 X1\nG20\nG1 X2 F10");
+    assert_eq!(p.blocking_issue().unwrap().source, 3);
+    Arc::make_mut(&mut p).issues.clear();
+    rig.start("inch", &p);
+    rig.wait(Duration::from_secs(2), |_, events| {
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Rejected(m) if m.contains("only metric")))
+    });
+    for (id, line) in ["G20 G0 X1", "$J=G20G91X1F10", "$N0=G20", "$13=1"]
+        .iter()
+        .enumerate()
+    {
+        rig.handle.send(Command::Send {
+            id: id as u64,
+            line: (*line).into(),
+        });
+    }
+    rig.wait(Duration::from_secs(2), |_, events| events.iter().filter(|e| matches!(e, Event::LineDone { error: Some(m), .. } if m.contains("only metric"))).count() == 4);
+    let stats = rig.sim.stats();
+    assert!(close(stats.mpos, [0.0; 3]));
+    assert!(stats.setting_writes.is_empty());
+    assert!(
+        !stats
+            .events
+            .iter()
+            .any(|e| matches!(e, SimEvent::Line(l) if !l.starts_with('$')))
+    );
+    let metric = program("G21 G90\nG1 X1 F600");
+    rig.start("metric", &metric);
+    rig.done();
+    assert!(close(rig.sim.stats().mpos, [1.0, 0.0, 0.0]));
+}
+
+#[test]
+fn controller_validation_blocks_inch_modes_and_hides_unusable_positions() {
+    for options in [
+        Options {
+            report_inches: true,
+            ..Options::default()
+        },
+        Options {
+            inches: true,
+            ..Options::default()
+        },
+    ] {
+        let mut rig = Rig::new(options);
+        let snapshot = rig.handle.snapshot();
+        let error = snapshot.validation_error.unwrap();
+        assert!(error.contains("Only metric"), "{error}");
+        assert!(snapshot.mpos.is_none() && snapshot.wpos.is_none());
+        assert!(snapshot.status.unwrap().feed.is_none());
+        rig.handle.send(Command::Jog {
+            delta: [1.0, 0.0, 0.0],
+            feed: 100.0,
+        });
+        rig.wait(Duration::from_secs(2), |_, events| {
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Rejected(m) if m.contains("Only metric")))
+        });
+        rig.handle.send(Command::Send {
+            id: 99,
+            line: "G1 X1 F100".into(),
+        });
+        rig.wait(Duration::from_secs(2), |_, events| events.iter().any(|e| matches!(e, Event::LineDone { id: 99, error: Some(m) } if m.contains("Only metric"))));
+        assert!(rig.sim.stats().jogs.is_empty());
+        assert!(rig.sim.stats().setting_writes.is_empty());
+        assert!(close(rig.sim.stats().mpos, [0.0; 3]));
+    }
+}

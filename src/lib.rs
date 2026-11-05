@@ -6,3 +6,4 @@ pub mod machine;
 pub mod macros;
 pub mod sim;
 pub mod ui;
+pub mod validation;

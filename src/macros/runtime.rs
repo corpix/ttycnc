@@ -89,9 +89,10 @@ pub fn start(
                     reply,
                 });
                 if accepted.recv_timeout(Duration::from_secs(5)) != Ok(true) {
-                    let _ = tx.send(Request::Finished(Err(
-                        "macro needs an idle, connected machine".into(),
-                    )));
+                    let _ = tx.send(Request::Finished(Err(remote
+                        .snapshot()
+                        .validation_error
+                        .unwrap_or_else(|| "macro needs an idle, connected machine".into()))));
                     notify();
                     return;
                 }
@@ -390,17 +391,6 @@ fn probe(
         return Err("probe needs a distance and a positive feed".into());
     }
     wait_idle(shared, ctx, IDLE_TIMEOUT)?;
-    if shared
-        .borrow()
-        .remote
-        .snapshot()
-        .settings
-        .get(&13)
-        .map(String::as_str)
-        != Some("0")
-    {
-        return Err("probing requires millimetre status reports ($13=0)".into());
-    }
     let start = wpos(shared)?;
     shared.borrow_mut().probe = None;
     let target = start[i] + distance;
