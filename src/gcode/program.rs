@@ -27,6 +27,22 @@ impl fmt::Display for Issue {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Jump,
+    Rapid,
+    Cut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathPoint {
+    pub pos: [f32; 3],
+    pub line: u32,
+    pub kind: Kind,
+}
+
+const CHORD: f64 = 0.01;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub source: usize,
@@ -42,6 +58,7 @@ pub struct Program {
     pub end: [f64; 3],
     pub issues: Vec<Issue>,
     pub source_lines: usize,
+    pub path: Vec<PathPoint>,
 }
 
 pub type Check<'a> = &'a dyn Fn(&Block) -> Vec<(Severity, String)>;
@@ -50,6 +67,8 @@ impl Program {
     pub fn parse(text: &str, rates: &Rates, check: Check<'_>) -> Self {
         let mut program = Self::default();
         let mut interp = Interpreter::default();
+        let mut broken = true;
+        let mut points = Vec::new();
         for (index, raw) in text.lines().enumerate() {
             let source = index + 1;
             program.source_lines = source;
@@ -70,11 +89,32 @@ impl Program {
             for (severity, message) in step.notes {
                 program.issue(source, severity, message);
             }
+            let line = program.lines.len() as u32;
             for segment in &step.segments {
+                program.seconds += segment.seconds(rates);
                 if step.placed {
                     segment.extend(&mut program.bounds);
+                    let kind = if segment.is_rapid() {
+                        Kind::Rapid
+                    } else {
+                        Kind::Cut
+                    };
+                    points.clear();
+                    segment.points(CHORD, &mut points);
+                    if broken {
+                        if let Some(end) = points.last() {
+                            program.point(*end, line, Kind::Jump);
+                            broken = false;
+                        }
+                        continue;
+                    }
+                    for p in &points {
+                        program.point(*p, line, kind);
+                    }
                 }
-                program.seconds += segment.seconds(rates);
+            }
+            if !step.placed {
+                broken = true;
             }
             program.lines.push(Line {
                 source,
@@ -84,6 +124,17 @@ impl Program {
         }
         program.end = interp.position;
         program
+    }
+
+    fn point(&mut self, p: [f64; 3], line: u32, kind: Kind) {
+        let pos = p.map(|v| v as f32);
+        if let Some(last) = self.path.last()
+            && last.pos == pos
+            && (kind == Kind::Jump || last.kind == kind)
+        {
+            return;
+        }
+        self.path.push(PathPoint { pos, line, kind });
     }
 
     fn issue(&mut self, source: usize, severity: Severity, message: String) {
@@ -134,6 +185,55 @@ mod tests {
         assert!(p.issues.is_empty());
         assert_eq!(p.seconds_after(0), p.seconds);
         assert_eq!(p.seconds_after(9), 0.0);
+    }
+
+    #[test]
+    fn path_of_the_square() {
+        let text = "G21 G90\nG0 Z2\nG1 Z-1 F300\nG1 X20\nY20\nG0 Z2\n";
+        let p = Program::parse(text, &Rates::default(), &none);
+        let path: Vec<_> = p
+            .path
+            .iter()
+            .map(|pt| (pt.pos.map(|v| v as i32), pt.line, pt.kind))
+            .collect();
+        assert_eq!(
+            path,
+            vec![
+                ([0, 0, 2], 1, Kind::Jump),
+                ([0, 0, -1], 2, Kind::Cut),
+                ([20, 0, -1], 3, Kind::Cut),
+                ([20, 20, -1], 4, Kind::Cut),
+                ([20, 20, 2], 5, Kind::Rapid),
+            ]
+        );
+    }
+
+    #[test]
+    fn moves_from_unknown_positions_are_not_drawn() {
+        let text = "G1 X1 F100\nX1.5\nG53 G0 Z-5\nG1 X2\nX3\nG28\nG1 Y3\nX4\n";
+        let p = Program::parse(text, &Rates::default(), &none);
+        let kinds: Vec<_> = p.path.iter().map(|pt| (pt.line, pt.kind)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (0, Kind::Jump),
+                (1, Kind::Cut),
+                (3, Kind::Jump),
+                (4, Kind::Cut),
+                (6, Kind::Jump),
+                (7, Kind::Cut),
+            ]
+        );
+        assert_eq!(p.path[2].pos, [2.0, 0.0, -5.0]);
+    }
+
+    #[test]
+    fn arcs_become_chords() {
+        let p = Program::parse("G0 X-5\nG2 X5 R5 F100\n", &Rates::default(), &none);
+        let cut: Vec<_> = p.path.iter().filter(|pt| pt.kind == Kind::Cut).collect();
+        assert!(cut.len() > 10);
+        assert!(cut.iter().all(|pt| pt.line == 1));
+        assert_eq!(cut.last().unwrap().pos, [5.0, 0.0, 0.0]);
     }
 
     #[test]

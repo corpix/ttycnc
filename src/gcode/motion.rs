@@ -85,6 +85,48 @@ impl Segment {
         }
     }
 
+    pub fn is_rapid(&self) -> bool {
+        matches!(self, Self::Line { feed: None, .. })
+    }
+
+    pub fn points(&self, tolerance: f64, out: &mut Vec<[f64; 3]>) {
+        match *self {
+            Self::Line { to, .. } => out.push(to),
+            Self::Arc {
+                from,
+                to,
+                center,
+                plane,
+                clockwise,
+                ..
+            } => {
+                let arc = Sweep::new(from, to, center, plane, clockwise);
+                let step = if arc.radius > tolerance {
+                    2.0 * (1.0 - tolerance / arc.radius).acos()
+                } else {
+                    FRAC_PI_2
+                };
+                let step = step.clamp(1e-3, 10f64.to_radians());
+                let n = (arc.sweep / step).ceil().max(1.0) as usize;
+                for i in 1..n {
+                    let t = i as f64 / n as f64;
+                    let angle = if clockwise {
+                        arc.start - arc.sweep * t
+                    } else {
+                        arc.start + arc.sweep * t
+                    };
+                    let mut p = from;
+                    p[arc.a] = center[arc.a] + arc.radius * angle.cos();
+                    p[arc.b] = center[arc.b] + arc.radius * angle.sin();
+                    p[arc.n] = from[arc.n] + (to[arc.n] - from[arc.n]) * t;
+                    out.push(p);
+                }
+                out.push(to);
+            }
+            Self::Dwell(_) => {}
+        }
+    }
+
     pub fn extend(&self, bounds: &mut Bounds) {
         match *self {
             Self::Line { from, to, .. } => {
@@ -265,6 +307,41 @@ mod tests {
         ccw.extend(&mut b);
         assert!(close(b.min[1], -1.0));
         assert!(close(b.max[1], 0.0));
+    }
+
+    #[test]
+    fn arc_points_stay_on_the_circle() {
+        let s = Segment::Arc {
+            from: [-5.0, 0.0, 0.0],
+            to: [5.0, 0.0, -1.0],
+            center: [0.0; 3],
+            plane: Plane::Xy,
+            clockwise: true,
+            feed: 100.0,
+        };
+        let mut points = Vec::new();
+        s.points(0.01, &mut points);
+        assert!(points.len() > 10);
+        assert_eq!(*points.last().unwrap(), [5.0, 0.0, -1.0]);
+        for p in &points {
+            assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-9);
+            assert!(p[1] >= -1e-9, "clockwise from -X goes through +Y: {p:?}");
+        }
+        for pair in points.windows(2) {
+            let mid = [
+                (pair[0][0] + pair[1][0]) / 2.0,
+                (pair[0][1] + pair[1][1]) / 2.0,
+            ];
+            assert!(5.0 - mid[0].hypot(mid[1]) <= 0.01 + 1e-9);
+        }
+        let mut line = Vec::new();
+        Segment::Line {
+            from: [0.0; 3],
+            to: [1.0, 2.0, 3.0],
+            feed: None,
+        }
+        .points(0.01, &mut line);
+        assert_eq!(line, vec![[1.0, 2.0, 3.0]]);
     }
 
     #[test]
