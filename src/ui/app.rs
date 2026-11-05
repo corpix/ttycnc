@@ -57,6 +57,7 @@ pub struct DeviceForm {
 }
 
 pub struct App {
+    pub(super) macros: super::macros::MacroUi,
     pub(super) handle: Handle,
     pub(super) config: Config,
     pub(super) config_path: PathBuf,
@@ -110,6 +111,7 @@ impl App {
             message: None,
         };
         Self {
+            macros: super::macros::MacroUi::default(),
             handle,
             browser: Browser::new(config.directory.clone()),
             step: 2.min(config.steps.len() - 1),
@@ -310,6 +312,9 @@ impl App {
                     self.send(Command::Hold);
                 }
             }
+            Action::Stop if self.macros.running.is_some() => {
+                self.macros.running.as_ref().unwrap().abort();
+            }
             Action::Stop => {
                 if self.snap.run != RunView::Idle {
                     if self.snap.run != RunView::Stopping {
@@ -433,6 +438,15 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
+        if self.macros.running.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.act(Action::Stop);
+            return;
+        }
+        if self.macros.has_window() {
+            return;
+        }
         let editing = ctx.text_edit_focused();
         let context = if self.dialog.is_some() {
             Context::Dialog
@@ -487,13 +501,14 @@ impl super::gl::App for App {
         let ctx = ui.ctx().clone();
         self.snap = self.handle.snapshot();
         self.events();
+        self.macros.poll();
         self.reload_for_rates();
         if self.ctx_unfocus {
             self.ctx_unfocus = false;
             ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
         }
         self.keyboard(&ctx);
-        if !ctx.text_edit_focused() {
+        if !ctx.text_edit_focused() && !self.macros.has_window() {
             ctx.memory_mut(|m| {
                 if let Some(id) = m.focused() {
                     m.surrender_focus(id);
@@ -525,6 +540,7 @@ impl super::gl::App for App {
             Screen::View => self.view_screen(ui),
             Screen::Device => self.device_screen(ui),
         });
+        self.macros.render(&ctx, &self.snap);
         self.dialogs(&ctx);
 
         if let Some((_, at)) = &self.notice {

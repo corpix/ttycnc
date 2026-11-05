@@ -19,18 +19,21 @@ const TICK: Duration = Duration::from_millis(10);
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
-type Fail = Box<EvalAltResult>;
+pub(super) type Fail = Box<EvalAltResult>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Log(String),
     Message(String),
+    Window(super::Window),
+    CloseWindow(u64),
     Finished(Result<(), String>),
 }
 
 pub struct Running {
     pub name: String,
     pub requests: Receiver<Request>,
+    replies: Sender<super::Reply>,
     abort: Arc<AtomicBool>,
     remote: Remote,
     owner: u64,
@@ -38,6 +41,10 @@ pub struct Running {
 }
 
 impl Running {
+    pub fn reply(&self, reply: super::Reply) {
+        let _ = self.replies.send(reply);
+    }
+
     pub fn abort(&self) {
         self.abort.store(true, Ordering::Relaxed);
         self.remote.send(Command::EndMacro {
@@ -63,6 +70,7 @@ pub fn start(
     notify: impl Fn() + Send + Sync + 'static,
 ) -> Running {
     let (tx, requests) = mpsc::channel();
+    let (replies, answers) = mpsc::channel();
     let abort = Arc::new(AtomicBool::new(false));
     let events = remote.subscribe();
     let owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
@@ -95,7 +103,7 @@ pub fn start(
                         abort,
                         tx.clone(),
                         notify.clone(),
-                        owner,
+                        (owner, answers),
                     )
                 }))
                 .unwrap_or_else(|_| Err("the macro runner failed".to_string()));
@@ -111,6 +119,7 @@ pub fn start(
     Running {
         name,
         requests,
+        replies,
         remote,
         owner,
         abort,
@@ -118,7 +127,11 @@ pub fn start(
     }
 }
 
-struct Ctx {
+pub(super) struct Ctx {
+    replies: Receiver<super::Reply>,
+    pub(super) window: Option<super::Window>,
+    pub(super) answer: Option<super::Reply>,
+    pub(super) next_window: u64,
     owner: u64,
     remote: Remote,
     events: Receiver<Event>,
@@ -132,13 +145,13 @@ struct Ctx {
     failure: Option<String>,
     state: String,
     pins: String,
-    in_hook: bool,
+    pub(super) in_hook: bool,
 }
 
-type Shared = Rc<RefCell<Ctx>>;
+pub(super) type Shared = Rc<RefCell<Ctx>>;
 
 impl Ctx {
-    fn say(&self, request: Request) {
+    pub(super) fn say(&self, request: Request) {
         let _ = self.out.send(request);
         (self.notify)();
     }
@@ -176,7 +189,7 @@ fn xyz(p: [f64; 3]) -> Map {
     m
 }
 
-fn num(v: &Dynamic) -> Result<f64, Fail> {
+pub(super) fn num(v: &Dynamic) -> Result<f64, Fail> {
     v.as_float()
         .or_else(|_| v.as_int().map(|i| i as f64))
         .map_err(|t| format!("expected a number, got {t}").into())
@@ -220,6 +233,23 @@ fn pump(shared: &Shared, ctx: &NativeCallContext) -> Result<(), Fail> {
                 _ => {}
             }
         }
+        while let Ok(reply) = c.replies.try_recv() {
+            if let Some(w) = &c.window
+                && w.validate_reply(&reply).is_ok()
+            {
+                if w.live {
+                    calls.push((
+                        "on_ui",
+                        vec![
+                            reply.button.clone().into(),
+                            super::windows::reply_map(&reply).into(),
+                        ],
+                    ));
+                } else {
+                    c.answer = Some(reply);
+                }
+            }
+        }
         let snapshot = c.remote.snapshot();
         let state = state_name(&snapshot);
         if state != c.state {
@@ -254,7 +284,7 @@ fn pump(shared: &Shared, ctx: &NativeCallContext) -> Result<(), Fail> {
     }
 }
 
-fn wait<T>(
+pub(super) fn wait<T>(
     shared: &Shared,
     ctx: &NativeCallContext,
     seconds: f64,
@@ -373,10 +403,15 @@ fn run(
     abort: Arc<AtomicBool>,
     out: Sender<Request>,
     notify: Arc<dyn Fn() + Send + Sync>,
-    owner: u64,
+    session: (u64, Receiver<super::Reply>),
 ) -> Result<(), String> {
+    let (owner, replies) = session;
     let snapshot = remote.snapshot();
     let shared: Shared = Rc::new(RefCell::new(Ctx {
+        replies,
+        window: None,
+        answer: None,
+        next_window: 0,
         owner,
         state: state_name(&snapshot),
         pins: pins_of(&snapshot),
@@ -419,6 +454,7 @@ fn run(
         });
     }
     register(&mut engine, &shared);
+    super::windows::register(&mut engine, &shared);
 
     let source = format!("{source}\nfn __ttycnc_finish() {{ wait_idle(); }}");
     let ast = engine.compile(&source).map_err(|e| e.to_string())?;

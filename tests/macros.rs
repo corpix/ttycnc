@@ -259,3 +259,96 @@ fn a_macro_excludes_other_macros_and_manual_motion() {
     assert!(finish(&running, Duration::from_secs(2)).0.is_err());
     assert!(close(rig.sim.stats().mpos, [0.0; 3]));
 }
+
+fn next_window(running: &Running) -> ttycnc::macros::Window {
+    loop {
+        match running
+            .requests
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+        {
+            Request::Window(w) => return w,
+            Request::Finished(result) => panic!("finished before window: {result:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn windows_validate_fields_and_return_answers() {
+    use ttycnc::macros::{Reply, Value};
+    let rig = Rig::new(options());
+    let running = rig.start(
+        r#"
+        let w = window("Setup");
+        w.number("plate", "Plate", 10, #{ min: 0, max: 50, step: 0.01 });
+        w.choice("touches", "Touches", ["1", "2"], "2");
+        w.check("enabled", "Enabled", true);
+        w.buttons(["Probe", "Cancel"]);
+        let r = ask(w);
+        print(`${r.button}: ${r.plate}`);
+    "#,
+    );
+    let w = next_window(&running);
+    let mut reply = Reply {
+        window: w.id,
+        button: "Probe".into(),
+        values: w.values(),
+    };
+    reply.values.insert("plate".into(), Value::Number(100.0));
+    assert!(w.validate_reply(&reply).is_err());
+    running.reply(reply.clone());
+    assert!(
+        running
+            .requests
+            .recv_timeout(Duration::from_millis(50))
+            .is_err()
+    );
+    reply.values.insert("plate".into(), Value::Number(24.36));
+    running.reply(reply);
+    let (result, seen) = finish(&running, Duration::from_secs(3));
+    assert_eq!(result, Ok(()));
+    assert!(
+        seen.contains(&Request::Log("Probe: 24.36".into())),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn live_windows_deliver_buttons_during_sleep() {
+    let rig = Rig::new(options());
+    let running = rig.start(
+        r#"
+        let w = window("Working"); w.buttons(["Abort"]); w.open(); sleep(60);
+        fn on_ui(id, values) { print(id); stop(); }
+    "#,
+    );
+    let w = next_window(&running);
+    running.reply(ttycnc::macros::Reply {
+        window: w.id,
+        button: "Abort".into(),
+        values: w.values(),
+    });
+    let (result, seen) = finish(&running, Duration::from_secs(2));
+    assert_eq!(result, Err("stopped".into()));
+    assert!(seen.contains(&Request::Log("Abort".into())));
+}
+
+#[test]
+fn invalid_windows_name_the_script_line_and_prompts_can_be_aborted() {
+    let rig = Rig::new(options());
+    let running = rig.start("let w = window(\"bad\");\nw.number(\"plate\", \"Plate\", 10, #{ min: 50, max: 10 });\nw.show();");
+    let error = finish(&running, Duration::from_secs(2)).0.unwrap_err();
+    assert!(
+        error.contains("plate") && error.contains("line 3"),
+        "{error}"
+    );
+    let rig = Rig::new(options());
+    let running = rig.start("ask(\"Ready?\", [\"Go\", \"Cancel\"]);");
+    next_window(&running);
+    running.abort();
+    assert_eq!(
+        finish(&running, Duration::from_secs(2)).0,
+        Err("stopped".into())
+    );
+}
