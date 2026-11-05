@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -133,6 +133,7 @@ pub(super) struct Ctx {
     pub(super) answer: Option<super::Reply>,
     pub(super) next_window: u64,
     owner: u64,
+    output_left: Rc<Cell<usize>>,
     remote: Remote,
     events: Receiver<Event>,
     abort: Arc<AtomicBool>,
@@ -143,8 +144,6 @@ pub(super) struct Ctx {
     lines: HashMap<u64, Option<String>>,
     probe: Option<([f64; 3], bool)>,
     failure: Option<String>,
-    state: String,
-    pins: String,
     pub(super) in_hook: bool,
 }
 
@@ -152,13 +151,25 @@ pub(super) type Shared = Rc<RefCell<Ctx>>;
 
 impl Ctx {
     pub(super) fn say(&self, request: Request) {
+        let size = format!("{request:?}").len();
+        let remaining = self.output_left.get();
+        if size >= remaining {
+            self.output_left.set(0);
+            self.abort.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.output_left.set(remaining - size);
         let _ = self.out.send(request);
         (self.notify)();
     }
 }
 
 fn state_name(snapshot: &Snapshot) -> String {
-    match snapshot.state() {
+    state_label(snapshot.state())
+}
+
+fn state_label(state: Option<&State>) -> String {
+    match state {
         Some(State::Idle) => "Idle",
         Some(State::Run) => "Run",
         Some(State::Hold(_)) => "Hold",
@@ -215,6 +226,10 @@ fn pump(shared: &Shared, ctx: &NativeCallContext) -> Result<(), Fail> {
         }
         while let Ok(event) = c.events.try_recv() {
             match event {
+                Event::MacroCancelled(id) if id == c.owner => {
+                    c.abort.store(true, Ordering::Relaxed);
+                    c.failure = Some("stopped".into());
+                }
                 Event::LineDone { id, error } => {
                     c.lines.insert(id, error);
                 }
@@ -227,6 +242,16 @@ fn pump(shared: &Shared, ctx: &NativeCallContext) -> Result<(), Fail> {
                 Event::Alarm { code, text } => {
                     c.failure = Some(format!("alarm {code}: {text}"));
                     calls.push(("on_alarm", vec![(code as i64).into(), text.into()]));
+                }
+                Event::StateChanged { before, after } => calls.push((
+                    "on_state",
+                    vec![
+                        state_label(before.as_ref()).into(),
+                        state_label(Some(&after)).into(),
+                    ],
+                )),
+                Event::PinsChanged { before, after } => {
+                    calls.push(("on_pins", vec![before.into(), after.into()]))
                 }
                 Event::Message(text) => calls.push(("on_message", vec![text.into()])),
                 Event::Disconnected(why) => c.failure = Some(format!("disconnected: {why}")),
@@ -249,17 +274,6 @@ fn pump(shared: &Shared, ctx: &NativeCallContext) -> Result<(), Fail> {
                     c.answer = Some(reply);
                 }
             }
-        }
-        let snapshot = c.remote.snapshot();
-        let state = state_name(&snapshot);
-        if state != c.state {
-            let old = std::mem::replace(&mut c.state, state.clone());
-            calls.push(("on_state", vec![old.into(), state.into()]));
-        }
-        let pins = pins_of(&snapshot);
-        if pins != c.pins {
-            let old = std::mem::replace(&mut c.pins, pins.clone());
-            calls.push(("on_pins", vec![old.into(), pins.into()]));
         }
     }
     let nested = shared.borrow().in_hook;
@@ -291,6 +305,9 @@ pub(super) fn wait<T>(
     what: &str,
     mut ready: impl FnMut(&mut Ctx) -> Option<T>,
 ) -> Result<T, Fail> {
+    if shared.borrow().in_hook {
+        return Err("event hooks cannot wait".into());
+    }
     if !seconds.is_finite() || !(0.0..=86400.0).contains(&seconds) {
         return Err("timeout needs 0..86400 seconds".into());
     }
@@ -338,10 +355,11 @@ fn send(shared: &Shared, ctx: &NativeCallContext, line: String) -> Result<(), Fa
 }
 
 fn wait_idle(shared: &Shared, ctx: &NativeCallContext, seconds: f64) -> Result<(), Fail> {
+    let sequence = shared.borrow().remote.snapshot().status_sequence;
     let mut since: Option<Instant> = None;
     wait(shared, ctx, seconds, "the machine to stop", |c| {
         let s = c.remote.snapshot();
-        if s.state() == Some(&State::Idle) && s.in_flight == 0 {
+        if s.status_sequence != sequence && s.state() == Some(&State::Idle) && s.in_flight == 0 {
             let at = *since.get_or_insert_with(Instant::now);
             (at.elapsed() >= IDLE_SETTLE).then_some(())
         } else {
@@ -372,13 +390,24 @@ fn probe(
         return Err("probe needs a distance and a positive feed".into());
     }
     wait_idle(shared, ctx, IDLE_TIMEOUT)?;
+    if shared
+        .borrow()
+        .remote
+        .snapshot()
+        .settings
+        .get(&13)
+        .map(String::as_str)
+        != Some("0")
+    {
+        return Err("probing requires millimetre status reports ($13=0)".into());
+    }
     let start = wpos(shared)?;
     shared.borrow_mut().probe = None;
     let target = start[i] + distance;
     send(
         shared,
         ctx,
-        format!("G90 G38.2 {}{target:.4} F{feed}", AXES[i]),
+        format!("G21 G90 G94 G38.2 {}{target:.4} F{feed}", AXES[i]),
     )?;
     let (mpos, hit) = wait(shared, ctx, 5.0, "the probe result", |c| c.probe.take())?;
     if !hit {
@@ -406,15 +435,14 @@ fn run(
     session: (u64, Receiver<super::Reply>),
 ) -> Result<(), String> {
     let (owner, replies) = session;
-    let snapshot = remote.snapshot();
+    let output_left = Rc::new(Cell::new(1_048_576));
     let shared: Shared = Rc::new(RefCell::new(Ctx {
+        output_left: output_left.clone(),
         replies,
         window: None,
         answer: None,
         next_window: 0,
         owner,
-        state: state_name(&snapshot),
-        pins: pins_of(&snapshot),
         remote,
         events,
         abort: abort.clone(),
@@ -446,11 +474,13 @@ fn run(
         });
     }
     {
-        let out = out.clone();
-        let notify = notify.clone();
-        engine.on_print(move |text| {
-            let _ = out.send(Request::Log(text.to_string()));
-            notify();
+        let s = shared.clone();
+        engine.on_print(move |text| s.borrow().say(Request::Log(text.into())));
+    }
+    {
+        let s = shared.clone();
+        engine.on_debug(move |text, _, position| {
+            s.borrow().say(Request::Log(format!("{position}: {text}")))
         });
     }
     register(&mut engine, &shared);
@@ -488,6 +518,7 @@ fn run(
         )
     });
     result.map_err(|e| match *e {
+        _ if output_left.get() == 0 => "macro output limit exceeded (1 MiB per run)".into(),
         EvalAltResult::ErrorTerminated(..) => "stopped".to_string(),
         _ if abort.load(Ordering::Relaxed) => "stopped".to_string(),
         e => e.to_string(),

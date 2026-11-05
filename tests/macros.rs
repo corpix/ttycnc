@@ -104,6 +104,7 @@ fn probing_returns_the_trigger_point_and_sets_zero() {
         r#"
         const PLATE = 10.0;
         fn main() {
+            send("G20");
             let p = probe_z(-20, 300);
             print(`hit ${p.z}`);
             let here = wpos();
@@ -122,7 +123,7 @@ fn probing_returns_the_trigger_point_and_sets_zero() {
     assert!((contact_work_z - 10.0).abs() < 1e-3, "wco {:?}", stats.wco);
     assert!(stats.mpos[2] < -7.5);
     assert!(stats.events.iter().any(|e| matches!(e,
-        ttycnc::sim::SimEvent::Line(l) if l == "G90G38.2Z-20.0000F300")));
+        ttycnc::sim::SimEvent::Line(l) if l == "G21G90G94G38.2Z-20.0000F300")));
 }
 
 #[test]
@@ -415,4 +416,75 @@ fn builtin_probe_cancel_never_moves_and_miss_never_sets_zero() {
             .iter()
             .any(|e| matches!(e, ttycnc::sim::SimEvent::Line(l) if l.contains("G10")))
     );
+}
+
+#[test]
+fn external_reset_cancels_a_waiting_macro() {
+    let rig = Rig::new(options());
+    let running = rig.start("print(\"ready\"); sleep(60); send(\"G0 X100\");");
+    assert_eq!(
+        running
+            .requests
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap(),
+        Request::Log("ready".into())
+    );
+    rig.handle.send(Command::Reset);
+    assert_eq!(
+        finish(&running, Duration::from_secs(2)).0,
+        Err("stopped".into())
+    );
+    assert!(close(rig.sim.stats().mpos, [0.0; 3]));
+}
+
+#[test]
+fn excessive_output_fails_without_unbounded_messages() {
+    let rig = Rig::new(options());
+    let running = rig.start(&format!(
+        "let text = \"{}\"; loop {{ print(text); }}",
+        "x".repeat(16000)
+    ));
+    let (result, seen) = finish(&running, Duration::from_secs(3));
+    let error = result.unwrap_err();
+    assert!(error.contains("output limit"), "{error}");
+    assert!(seen.len() < 70);
+}
+
+#[test]
+fn aborting_motion_holds_before_reset_and_drops_later_lines() {
+    use ttycnc::sim::SimEvent;
+    let rig = Rig::new(Options {
+        scale: 1.0,
+        ..options()
+    });
+    let running = rig.start("send(\"G1 X100 F600\"); sleep(60); send(\"G0 X200\");");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rig.sim.stats().mpos[0] < 0.5 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    running.abort();
+    assert_eq!(
+        finish(&running, Duration::from_secs(2)).0,
+        Err("stopped".into())
+    );
+    while rig.sim.stats().resets == 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stats = rig.sim.stats();
+    assert_eq!(stats.resets_losing_position, 0);
+    let controls: Vec<_> = stats
+        .events
+        .iter()
+        .filter(|e| matches!(e, SimEvent::Hold { .. } | SimEvent::Reset { .. }))
+        .collect();
+    assert_eq!(
+        controls,
+        vec![
+            &SimEvent::Hold { moving: true },
+            &SimEvent::Reset { moving: false }
+        ]
+    );
+    assert!(!stats.events.contains(&SimEvent::Line("G0X200".into())));
 }

@@ -184,7 +184,11 @@ impl App {
                 Event::Rejected(why) => self.notify(why),
                 Event::Notice(text) => self.notify(text),
                 Event::StopStalled { waited } => self.dialog = Some(Dialog::StopStalled { waited }),
-                Event::LineDone { .. } | Event::Probe { .. } => {}
+                Event::MacroCancelled(_)
+                | Event::LineDone { .. }
+                | Event::Probe { .. }
+                | Event::StateChanged { .. }
+                | Event::PinsChanged { .. } => {}
             }
         }
         if matches!(self.dialog, Some(Dialog::JobError { .. }))
@@ -567,6 +571,9 @@ impl super::gl::App for App {
             && !t.continuous
         {
             ctx.request_repaint_after(HOLD_TO_JOG.saturating_sub(t.since.elapsed()));
+        }
+        if self.macros.running.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
         if self.snap.job.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));

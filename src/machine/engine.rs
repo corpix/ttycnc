@@ -96,6 +96,15 @@ pub enum Event {
         source: Option<usize>,
     },
     Message(String),
+    MacroCancelled(u64),
+    StateChanged {
+        before: Option<State>,
+        after: State,
+    },
+    PinsChanged {
+        before: String,
+        after: String,
+    },
     JobDone {
         name: String,
         seconds: f64,
@@ -164,6 +173,7 @@ pub struct Snapshot {
     pub overrides: Overrides,
     pub run: RunView,
     pub job: Option<JobView>,
+    pub status_sequence: u64,
     pub macro_name: Option<String>,
     pub jogging: bool,
     pub in_flight: usize,
@@ -250,6 +260,7 @@ impl Handle {
             jog: None,
             stall: None,
             macro_owner: None,
+            status_sequence: 0,
         };
         let thread = std::thread::Builder::new()
             .name("machine".into())
@@ -333,6 +344,7 @@ struct Engine {
     jog: Option<Continuous>,
     stall: Option<Instant>,
     macro_owner: Option<(u64, String)>,
+    status_sequence: u64,
 }
 
 impl Engine {
@@ -448,7 +460,7 @@ impl Engine {
     }
 
     fn lost(&mut self, why: String) {
-        self.macro_owner = None;
+        self.cancel_macro();
         self.drop_lines(true, "the connection was lost");
         if self.conn.take().is_none() {
             return;
@@ -496,6 +508,7 @@ impl Engine {
             Command::BeginMacro { id, name, reply } => {
                 let free = self.macro_owner.is_none()
                     && self.can_move()
+                    && self.state() == Some(&State::Idle)
                     && self.jog.is_none()
                     && self
                         .conn
@@ -706,8 +719,14 @@ impl Engine {
         }
     }
 
+    fn cancel_macro(&mut self) {
+        if let Some((id, _)) = self.macro_owner.take() {
+            self.emit(Event::MacroCancelled(id));
+        }
+    }
+
     fn stop(&mut self) {
-        if self.macro_owner.take().is_some() {
+        if self.macro_owner.is_some() {
             return self.begin_stop();
         }
         let still = self.state().is_some_and(State::is_still);
@@ -734,7 +753,7 @@ impl Engine {
     }
 
     fn begin_stop(&mut self) {
-        self.macro_owner = None;
+        self.cancel_macro();
         if !matches!(self.run, Run::Holding(..)) {
             self.realtime(Realtime::Hold);
         }
@@ -748,7 +767,7 @@ impl Engine {
     }
 
     fn reset_now(&mut self) {
-        self.macro_owner = None;
+        self.cancel_macro();
         self.realtime(Realtime::Reset);
         self.jog = None;
         self.drop_lines(false, "stopped");
@@ -919,6 +938,7 @@ impl Engine {
     }
 
     fn banner(&mut self, name: &str, version: &str) {
+        self.cancel_macro();
         self.drop_lines(true, "the controller was reset");
         let Some(conn) = self.conn.as_mut() else {
             return;
@@ -1073,6 +1093,21 @@ impl Engine {
     }
 
     fn status(&mut self, status: Status) {
+        self.status_sequence = self.status_sequence.wrapping_add(1);
+        let before = self.status.as_ref();
+        if before.map(|s| &s.state) != Some(&status.state) {
+            self.emit(Event::StateChanged {
+                before: before.map(|s| s.state.clone()),
+                after: status.state.clone(),
+            });
+        }
+        let pins = before.map(|s| s.pins.clone()).unwrap_or_default();
+        if pins != status.pins {
+            self.emit(Event::PinsChanged {
+                before: pins,
+                after: status.pins.clone(),
+            });
+        }
         if let Some(conn) = self.conn.as_mut() {
             conn.last_status = Instant::now();
         }
@@ -1265,6 +1300,7 @@ impl Engine {
                 Run::Stopping { .. } => RunView::Stopping,
             },
             job,
+            status_sequence: self.status_sequence,
             macro_name: self.macro_owner.as_ref().map(|(_, name)| name.clone()),
             jogging: self.jog.is_some(),
             in_flight: conn.map(|c| c.queue.used()).unwrap_or(0),

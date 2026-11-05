@@ -26,7 +26,7 @@ impl MacroUi {
         let requests: Vec<_> = self
             .running
             .as_ref()
-            .map(|r| r.requests.try_iter().collect())
+            .map(|r| r.requests.try_iter().take(64).collect())
             .unwrap_or_default();
         for request in requests {
             match request {
