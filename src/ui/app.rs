@@ -556,21 +556,34 @@ impl App {
                     .stroke(egui::Stroke::NONE)
                     .sense(egui::Sense::hover()),
             );
-            if let Some((text, _)) = &self.notice {
-                ui.label(RichText::new(text).color(Color32::from_rgb(255, 213, 79)));
-            } else {
-                let port = if self.snap.port.is_empty() {
-                    "no port".to_string()
-                } else {
-                    self.snap.port.clone()
-                };
-                let text = if self.snap.link == Link::Ready {
-                    format!("{}  {}", port, self.snap.version)
-                } else {
-                    port
-                };
-                ui.label(RichText::new(text).weak());
-            }
+            let file = self
+                .loaded
+                .as_ref()
+                .filter(|_| self.screen == Screen::View)
+                .map(|l| l.name.clone());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(file) = file {
+                    ui.label(RichText::new(file).strong());
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let text = if let Some((text, _)) = &self.notice {
+                        RichText::new(text).color(Color32::from_rgb(255, 213, 79))
+                    } else {
+                        let port = if self.snap.port.is_empty() {
+                            "no port".to_string()
+                        } else {
+                            self.snap.port.clone()
+                        };
+                        let text = if self.snap.link == Link::Ready {
+                            format!("{}  {}", port, self.snap.version)
+                        } else {
+                            port
+                        };
+                        RichText::new(text).weak()
+                    };
+                    ui.add(egui::Label::new(text).truncate());
+                });
+            });
         });
     }
 

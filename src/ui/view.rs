@@ -349,7 +349,6 @@ impl App {
         let tool = w.map(|p| projection.project([p[0] as f32, p[1] as f32, p[2] as f32]));
         let mut clicked = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&loaded.name).strong());
             if let Some(acked) = acked {
                 let total = program.lines.len().max(1) as f32;
                 ui.label(format!("{:.0}%", acked as f32 / total * 100.0));
