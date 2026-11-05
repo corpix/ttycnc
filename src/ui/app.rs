@@ -57,6 +57,7 @@ pub struct DeviceForm {
 }
 
 pub struct App {
+    pub(super) macro_ctx: egui::Context,
     pub(super) macros: super::macros::MacroUi,
     pub(super) handle: Handle,
     pub(super) config: Config,
@@ -110,7 +111,8 @@ impl App {
             z_feed: config.z_feed.to_string(),
             message: None,
         };
-        Self {
+        let mut app = Self {
+            macro_ctx: ctx,
             macros: super::macros::MacroUi::default(),
             handle,
             browser: Browser::new(config.directory.clone()),
@@ -132,7 +134,9 @@ impl App {
             ctx_unfocus: false,
             view_cache: None,
             view: super::view::ViewState::default(),
-        }
+        };
+        app.refresh_macros();
+        app
     }
 
     pub(super) fn notify(&mut self, text: impl Into<String>) {
@@ -246,6 +250,7 @@ impl App {
     pub(super) fn act(&mut self, action: Action) {
         log::debug!("action {action:?}");
         match action {
+            Action::RefreshMacros => self.refresh_macros(),
             Action::Screen(s) => self.screen = s,
             Action::NextScreen => self.screen = self.screen.next(1),
             Action::PrevScreen => self.screen = self.screen.next(-1),
@@ -349,6 +354,7 @@ impl App {
             Action::Down => self.list_move(1),
             Action::PageUp => self.list_move(-6),
             Action::PageDown => self.list_move(6),
+            Action::Enter if self.screen == Screen::Macros => self.run_macro(),
             Action::Enter => {
                 if let Some(path) = self.browser.open() {
                     self.load(path);
@@ -422,6 +428,11 @@ impl App {
     fn list_move(&mut self, delta: isize) {
         match self.screen {
             Screen::Files => self.browser.move_by(delta),
+            Screen::Macros => {
+                let last = self.macros.entries.len().saturating_sub(1) as isize;
+                self.macros.selected =
+                    (self.macros.selected as isize + delta).clamp(0, last) as usize;
+            }
             Screen::Device if !self.ports.is_empty() => {
                 let last = self.ports.len() as isize - 1;
                 self.port = (self.port as isize + delta).clamp(0, last) as usize;
@@ -536,6 +547,7 @@ impl super::gl::App for App {
         egui::CentralPanel::default().show(ui, |ui| match self.screen {
             Screen::Jog => self.jog_screen(ui),
             Screen::Files => self.files_screen(ui),
+            Screen::Macros => self.macros_screen(ui),
             Screen::Run => self.run_screen(ui),
             Screen::View => self.view_screen(ui),
             Screen::Device => self.device_screen(ui),
@@ -612,7 +624,7 @@ impl App {
                     .add(
                         egui::Button::new(screen.title())
                             .selected(selected)
-                            .min_size(egui::vec2(54.0, style::BUTTON - 4.0)),
+                            .min_size(egui::vec2(44.0, style::BUTTON - 4.0)),
                     )
                     .clicked()
                 {
@@ -622,7 +634,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let stop = egui::Button::new(RichText::new("Stop").strong().color(Color32::WHITE))
                     .fill(Color32::from_rgb(183, 28, 28))
-                    .min_size(egui::vec2(64.0, style::BUTTON - 4.0));
+                    .min_size(egui::vec2(52.0, style::BUTTON - 4.0));
                 if ui.add(stop).clicked() {
                     self.act(Action::Stop);
                 }
@@ -630,7 +642,7 @@ impl App {
                     || matches!(self.snap.state(), Some(State::Hold(_)));
                 let label = if held { "Resume" } else { "Hold" };
                 if ui
-                    .add(egui::Button::new(label).min_size(egui::vec2(72.0, style::BUTTON - 4.0)))
+                    .add(egui::Button::new(label).min_size(egui::vec2(64.0, style::BUTTON - 4.0)))
                     .clicked()
                 {
                     self.act(Action::HoldResume);

@@ -6,6 +6,8 @@ use crate::macros::{Reply, Request, Running, Value, Widget, Window};
 #[derive(Default)]
 pub(super) struct MacroUi {
     pub running: Option<Running>,
+    pub entries: Vec<crate::macros::catalog::Entry>,
+    pub selected: usize,
     window: Option<Window>,
     values: BTreeMap<String, Value>,
     pub log: VecDeque<String>,
@@ -223,5 +225,99 @@ fn widgets(
             }
             Widget::End => return,
         }
+    }
+}
+
+impl super::app::App {
+    pub(super) fn refresh_macros(&mut self) {
+        let dir = self
+            .config_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join("macros");
+        match crate::macros::catalog::list(&dir) {
+            Ok(entries) => self.macros.entries = entries,
+            Err(error) => self.macros.note(error),
+        }
+        self.macros.selected = self
+            .macros
+            .selected
+            .min(self.macros.entries.len().saturating_sub(1));
+    }
+
+    pub(super) fn run_macro(&mut self) {
+        if self.macros.running.is_some()
+            || self.snap.macro_name.is_some()
+            || self.snap.job.is_some()
+        {
+            return self.notify("a macro or job is already running");
+        }
+        let Some(entry) = self.macros.entries.get(self.macros.selected).cloned() else {
+            return;
+        };
+        if let Some(path) = entry.gcode() {
+            self.loaded = None;
+            self.load(path.to_owned());
+            if self.loaded.as_ref().is_some_and(|l| l.path == path) {
+                self.act(super::keys::Action::Start);
+            }
+            return;
+        }
+        match entry.script() {
+            Ok(source) => {
+                let ctx = self.macro_ctx.clone();
+                self.macros.note(format!("{}: starting", entry.name));
+                self.macros.running = Some(crate::macros::start(
+                    entry.name,
+                    source,
+                    self.handle.remote(),
+                    move || ctx.request_repaint(),
+                ));
+            }
+            Err(error) => self.macros.note(format!("{}: {error}", entry.name)),
+        }
+    }
+
+    pub(super) fn macros_screen(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Refresh (F5)").clicked() {
+                self.refresh_macros();
+            }
+            let can_run = self.macros.running.is_none()
+                && self.snap.macro_name.is_none()
+                && self.snap.job.is_none()
+                && self.snap.state() == Some(&crate::dialect::State::Idle);
+            if ui
+                .add_enabled(
+                    can_run && !self.macros.entries.is_empty(),
+                    egui::Button::new("Run (Enter)"),
+                )
+                .clicked()
+            {
+                self.run_macro();
+            }
+            if let Some(running) = &self.macros.running {
+                ui.label(format!("Running: {}", running.name));
+            }
+        });
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(165.0);
+                egui::ScrollArea::vertical().id_salt("macro-list").show(ui, |ui| {
+                    for (i, entry) in self.macros.entries.iter().enumerate() {
+                        let selected = self.macros.selected == i;
+                        let r = ui.add(egui::Button::selectable(selected, &entry.name).min_size(egui::vec2(ui.available_width(), 32.0)));
+                        if selected { r.scroll_to_me(None); }
+                        if r.clicked() { self.macros.selected = i; }
+                    }
+                    if self.macros.entries.is_empty() { ui.label("Place .rhai or .nc files in the macros directory beside ttycnc.conf."); }
+                });
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt("macro-log").stick_to_bottom(true).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for line in &self.macros.log { ui.label(line); }
+            });
+        });
     }
 }

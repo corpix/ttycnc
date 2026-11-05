@@ -7,15 +7,17 @@ use crate::dialect::Realtime;
 pub enum Screen {
     Jog,
     Files,
+    Macros,
     Run,
     View,
     Device,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 5] = [
+    pub const ALL: [Screen; 6] = [
         Screen::Jog,
         Screen::Files,
+        Screen::Macros,
         Screen::Run,
         Screen::View,
         Screen::Device,
@@ -25,6 +27,7 @@ impl Screen {
         match self {
             Self::Jog => "Jog",
             Self::Files => "Files",
+            Self::Macros => "Macros",
             Self::Run => "Run",
             Self::View => "View",
             Self::Device => "Device",
@@ -40,6 +43,7 @@ impl Screen {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
     Screen(Screen),
+    RefreshMacros,
     NextScreen,
     PrevScreen,
     JogStep { axis: usize, sign: f64 },
@@ -193,6 +197,15 @@ pub fn map(
                 _ => None,
             }
         }
+        Screen::Macros => match key {
+            Key::ArrowUp => Some(Action::Up),
+            Key::ArrowDown => Some(Action::Down),
+            Key::PageUp => Some(Action::PageUp),
+            Key::PageDown => Some(Action::PageDown),
+            Key::Enter => Some(Action::Enter),
+            Key::F5 => Some(Action::RefreshMacros),
+            _ => None,
+        },
         Screen::Files => match key {
             Key::ArrowUp => Some(Action::Up),
             Key::ArrowDown => Some(Action::Down),
