@@ -53,6 +53,7 @@ pub struct DeviceForm {
     pub steps: String,
     pub feed: String,
     pub z_feed: String,
+    pub spindle_rpm: String,
     pub message: Option<String>,
 }
 
@@ -109,6 +110,7 @@ impl App {
                 .join(", "),
             feed: config.feed.to_string(),
             z_feed: config.z_feed.to_string(),
+            spindle_rpm: config.spindle_rpm.to_string(),
             message: None,
         };
         let mut app = Self {
@@ -350,7 +352,9 @@ impl App {
                 }
             }
             Action::Override(r) => self.send(Command::Override(r)),
-            Action::ToggleSpindle => self.send(Command::ToggleSpindle),
+            Action::ToggleSpindle => self.send(Command::ToggleSpindle {
+                rpm: self.spindle_rpm(),
+            }),
             Action::OverridesReset => {
                 for r in [
                     Realtime::FeedReset,
@@ -449,6 +453,14 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn spindle_rpm(&self) -> f64 {
+        self.snap
+            .spindle_max
+            .map_or(self.config.spindle_rpm, |max| {
+                self.config.spindle_rpm.min(max)
+            })
     }
 
     pub(super) fn save_config(&mut self) {

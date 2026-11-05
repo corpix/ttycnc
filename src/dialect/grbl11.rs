@@ -237,6 +237,28 @@ impl Dialect for Grbl11 {
         "$C"
     }
 
+    fn spindle(&self, rpm: Option<f64>) -> String {
+        match rpm {
+            Some(rpm) => {
+                let mut out = String::from("M3");
+                format_axis(&mut out, 'S', rpm);
+                out
+            }
+            None => "M5".into(),
+        }
+    }
+
+    fn spindle_max(&self, settings: &BTreeMap<u16, String>) -> Option<f64> {
+        settings
+            .get(&30)
+            .and_then(|v| number(v))
+            .filter(|v| *v > 0.0)
+    }
+
+    fn laser_mode(&self, settings: &BTreeMap<u16, String>) -> bool {
+        settings.get(&32).is_some_and(|v| v.trim() == "1")
+    }
+
     fn settings(&self) -> &str {
         "$$"
     }
@@ -462,6 +484,21 @@ mod tests {
             .map(|(k, v)| (k, v.to_string()))
             .collect();
         assert_eq!(Grbl11.rates(&settings).max_rate, [5000.0, 4000.0, 500.0]);
+    }
+
+    #[test]
+    fn spindle_lines_and_limits() {
+        assert_eq!(Grbl11.spindle(Some(8000.0)), "M3S8000");
+        assert_eq!(Grbl11.spindle(Some(12.5)), "M3S12.5");
+        assert_eq!(Grbl11.spindle(None), "M5");
+        let settings: BTreeMap<u16, String> = [(30, "24000.000"), (32, "1")]
+            .into_iter()
+            .map(|(k, v)| (k, v.to_string()))
+            .collect();
+        assert_eq!(Grbl11.spindle_max(&settings), Some(24000.0));
+        assert!(Grbl11.laser_mode(&settings));
+        assert_eq!(Grbl11.spindle_max(&BTreeMap::new()), None);
+        assert!(!Grbl11.laser_mode(&BTreeMap::new()));
     }
 
     #[test]

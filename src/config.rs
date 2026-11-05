@@ -8,6 +8,7 @@ pub struct Config {
     pub steps: Vec<f64>,
     pub feed: f64,
     pub z_feed: f64,
+    pub spindle_rpm: f64,
     pub directory: PathBuf,
 }
 
@@ -18,6 +19,7 @@ impl Default for Config {
             steps: vec![0.01, 0.1, 1.0, 10.0, 100.0],
             feed: 1000.0,
             z_feed: 300.0,
+            spindle_rpm: 10000.0,
             directory: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/")),
@@ -76,6 +78,7 @@ impl Config {
                 "steps" => config.steps = parse_steps(value).map_err(wrap)?,
                 "feed" => config.feed = positive(key, value).map_err(wrap)?,
                 "z_feed" => config.z_feed = positive(key, value).map_err(wrap)?,
+                "spindle_rpm" => config.spindle_rpm = positive(key, value).map_err(wrap)?,
                 "directory" => config.directory = PathBuf::from(value),
                 _ => return Err(wrap(format!("unknown key {key:?}"))),
             }
@@ -90,6 +93,7 @@ impl Config {
         let _ = writeln!(out, "steps = {}", steps.join(", "));
         let _ = writeln!(out, "feed = {}", self.feed);
         let _ = writeln!(out, "z_feed = {}", self.z_feed);
+        let _ = writeln!(out, "spindle_rpm = {}", self.spindle_rpm);
         let _ = writeln!(out, "directory = {}", self.directory.display());
         out
     }
@@ -123,6 +127,7 @@ mod tests {
             steps: vec![0.05, 0.5, 5.0],
             feed: 1200.0,
             z_feed: 250.0,
+            spindle_rpm: 18000.0,
             directory: PathBuf::from("/home/user/gcode"),
         };
         assert_eq!(Config::parse(&config.render()), Ok(config));

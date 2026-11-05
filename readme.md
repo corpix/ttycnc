@@ -31,7 +31,7 @@ then reconnect. ttycnc does not change controller settings automatically.
 | ![Run](doc/screenshots/run.png) | ![View](doc/screenshots/view.png) |
 | **Run**: progress, time left, hold, stop, spindle toggle and overrides. | **View**: the toolpath from the top, a side or in isometric, what is already cut, where the tool is. |
 | ![Macros](doc/screenshots/macros.png) | ![Device](doc/screenshots/device.png) |
-| **Macros**: built-in and custom machine routines. | **Device**: serial connection and jog settings. |
+| **Macros**: built-in and custom machine routines. | **Device**: serial connection, jog and spindle settings. |
 
 A Macros screen beside Files runs built-in and custom Rhai macros, including
 Probe Z with a touch plate and Circle center for a 3D probe inside a bore.
@@ -63,16 +63,17 @@ The keys you need most:
 | Space               | feed hold / resume                             |
 | Esc                 | stop                                           |
 | [ ]                 | feed override on Run, zoom on View             |
-| p                   | toggle spindle on Run while idle (current speed) |
+| p                   | toggle spindle on Run while idle (set speed)   |
 | t b l r i, v        | View from top, bottom, left, right, isometric; next view |
 | w a s d, c          | pan the View (or drag it), center on the spindle |
 
 Settings live in `~/.config/ttycnc/ttycnc.conf`.
 
 The spindle button shows Grbl's reported Off/CW/CCW state. While idle, it
-toggles M3/M5 using the controller's current S speed; it is disabled during
-jobs and macros. Files without M3/M4 show a warning so you can add a spindle
-start and speed or start it manually.
+sends M3 with the spindle rpm set on Device (`spindle_rpm`, capped at Grbl's
+$30), or M5. It is refused in laser mode ($32=1) and disabled during jobs and
+macros. Files without M3/M4 show a warning so you can add a spindle start and
+speed or start it manually.
 
 ## How it treats the machine
 

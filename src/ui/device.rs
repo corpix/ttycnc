@@ -62,7 +62,7 @@ impl App {
             });
             ui.separator();
             ui.vertical(|ui| {
-                ui.label(RichText::new("Jog").strong());
+                ui.label(RichText::new("Jog and spindle").strong());
                 egui::Grid::new("jog settings")
                     .num_columns(2)
                     .show(ui, |ui| {
@@ -79,6 +79,12 @@ impl App {
                         ui.label("feed Z");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.device.z_feed)
+                                .desired_width(140.0),
+                        );
+                        ui.end_row();
+                        ui.label("spindle rpm");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.device.spindle_rpm)
                                 .desired_width(140.0),
                         );
                         ui.end_row();
@@ -101,13 +107,16 @@ impl App {
         let result = parse_steps(&self.device.steps).and_then(|steps| {
             let f = feed(&self.device.feed).ok_or("feed XY must be a positive number")?;
             let z = feed(&self.device.z_feed).ok_or("feed Z must be a positive number")?;
-            Ok((steps, f, z))
+            let rpm =
+                feed(&self.device.spindle_rpm).ok_or("spindle rpm must be a positive number")?;
+            Ok((steps, f, z, rpm))
         });
         match result {
-            Ok((steps, feed, z_feed)) => {
+            Ok((steps, feed, z_feed, spindle_rpm)) => {
                 self.config.steps = steps;
                 self.config.feed = feed;
                 self.config.z_feed = z_feed;
+                self.config.spindle_rpm = spindle_rpm;
                 self.step = self.step.min(self.config.steps.len() - 1);
                 self.save_config();
                 self.device.message = Some(format!("saved to {}", self.config_path.display()));

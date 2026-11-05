@@ -69,7 +69,9 @@ pub enum Command {
     Unlock,
     Reset,
     CheckMode,
-    ToggleSpindle,
+    ToggleSpindle {
+        rpm: f64,
+    },
     Start {
         name: String,
         program: Arc<Program>,
@@ -183,6 +185,7 @@ pub struct Snapshot {
     pub in_flight: usize,
     pub settings: BTreeMap<u16, String>,
     pub rates: Rates,
+    pub spindle_max: Option<f64>,
     pub traffic: Vec<String>,
 }
 
@@ -524,7 +527,7 @@ impl Engine {
                     | Command::SetZero(_)
                     | Command::Home
                     | Command::CheckMode
-                    | Command::ToggleSpindle
+                    | Command::ToggleSpindle { .. }
                     | Command::Resume
             )
         {
@@ -555,7 +558,7 @@ impl Engine {
                     | Command::Home
                     | Command::Unlock
                     | Command::CheckMode
-                    | Command::ToggleSpindle
+                    | Command::ToggleSpindle { .. }
             )
         {
             if let Command::Send { id, .. } = command {
@@ -725,7 +728,7 @@ impl Engine {
                     self.queue_line(line, Tag::System);
                 }
             }
-            Command::ToggleSpindle => {
+            Command::ToggleSpindle { rpm } => {
                 if !self.ready()
                     || !self.run.is_idle()
                     || self.state() != Some(&State::Idle)
@@ -738,12 +741,29 @@ impl Engine {
                     return self
                         .reject("spindle toggle needs an idle machine with no pending commands");
                 }
-                let line = match self.status.as_ref().and_then(|s| s.spindle_state.as_ref()) {
-                    Some(SpindleState::Off) => "M3",
-                    Some(SpindleState::Clockwise | SpindleState::Counterclockwise) => "M5",
+                let Some(d) = self.dialect() else { return };
+                let rpm = match self.status.as_ref().and_then(|s| s.spindle_state.as_ref()) {
+                    Some(SpindleState::Off) => Some(rpm),
+                    Some(SpindleState::Clockwise | SpindleState::Counterclockwise) => None,
                     None => return self.reject("spindle state is not available yet"),
                 };
-                self.queue_line(line.into(), Tag::System);
+                if let Some(rpm) = rpm {
+                    if d.laser_mode(&self.settings) {
+                        return self.reject("spindle toggle is disabled in laser mode");
+                    }
+                    if !(rpm > 0.0 && rpm.is_finite()) {
+                        return self.reject("set a spindle speed above 0 first");
+                    }
+                    if let Some(max) = d.spindle_max(&self.settings)
+                        && rpm > max
+                    {
+                        return self.reject(&format!(
+                            "spindle speed {rpm} is above the controller maximum {max}"
+                        ));
+                    }
+                }
+                let line = d.spindle(rpm);
+                self.queue_line(line, Tag::System);
             }
             Command::Reset => self.safe_reset(),
             Command::Start { name, program } => self.start(name, program),
@@ -1431,6 +1451,7 @@ impl Engine {
                 .dialect()
                 .map(|d| d.rates(&self.settings))
                 .unwrap_or_default(),
+            spindle_max: self.dialect().and_then(|d| d.spindle_max(&self.settings)),
             traffic: conn
                 .map(|c| c.traffic.iter().cloned().collect())
                 .unwrap_or_default(),

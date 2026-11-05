@@ -167,6 +167,9 @@ impl Machine {
             (20, "0"),
             (21, "0"),
             (22, if options.homing { "1" } else { "0" }),
+            (30, "24000"),
+            (31, "0"),
+            (32, "0"),
             (110, "5000.000"),
             (111, "5000.000"),
             (112, "1000.000"),
@@ -289,6 +292,7 @@ impl Machine {
             ));
             self.ov_changed = false;
             match self.spindle_mode {
+                _ if self.spindle_speed <= 0.0 => {}
                 3 => fields.push("A:S".into()),
                 4 => fields.push("A:C".into()),
                 _ => {}

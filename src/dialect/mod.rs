@@ -143,6 +143,9 @@ pub trait Dialect: Send {
     fn unlock(&self) -> &str;
     fn home(&self) -> &str;
     fn check_mode(&self) -> &str;
+    fn spindle(&self, rpm: Option<f64>) -> String;
+    fn spindle_max(&self, settings: &BTreeMap<u16, String>) -> Option<f64>;
+    fn laser_mode(&self, settings: &BTreeMap<u16, String>) -> bool;
     fn settings(&self) -> &str;
     fn parser_state(&self) -> &str;
     fn stop(&self) -> StopSequence;

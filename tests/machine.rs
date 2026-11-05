@@ -13,58 +13,76 @@ struct Rig {
 }
 
 #[test]
-fn spindle_toggle_reports_state_and_retains_speed() {
+fn spindle_toggle_starts_at_the_set_speed() {
     let mut rig = Rig::fast();
+    let spindle = |s: &Snapshot| s.status.as_ref().and_then(|s| s.spindle_state.clone());
     rig.wait(Duration::from_secs(3), |s, _| {
-        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
+        spindle(s) == Some(SpindleState::Off)
     });
+    assert_eq!(rig.handle.snapshot().spindle_max, Some(24000.0));
+    rig.handle.send(Command::ToggleSpindle { rpm: 8000.0 });
+    let on = rig.wait(Duration::from_secs(3), |s, _| {
+        spindle(s) == Some(SpindleState::Clockwise)
+    });
+    assert_eq!(on.status.unwrap().spindle, Some(8000.0));
+    let seq = on.status_sequence;
+    rig.wait(Duration::from_secs(1), |s, _| s.status_sequence > seq + 1);
+    assert_eq!(
+        spindle(&rig.handle.snapshot()),
+        Some(SpindleState::Clockwise)
+    );
+    rig.handle.send(Command::ToggleSpindle { rpm: 8000.0 });
+    rig.wait(Duration::from_secs(3), |s, _| {
+        spindle(s) == Some(SpindleState::Off)
+    });
+
     rig.handle.send(Command::Send {
-        id: 90,
-        line: "S8000".into(),
+        id: 91,
+        line: "M4 S5000".into(),
+    });
+    rig.wait(Duration::from_secs(3), |s, _| {
+        spindle(s) == Some(SpindleState::Counterclockwise)
+    });
+    rig.handle.send(Command::ToggleSpindle { rpm: 8000.0 });
+    rig.wait(Duration::from_secs(3), |s, _| {
+        spindle(s) == Some(SpindleState::Off)
+    });
+
+    rig.handle.send(Command::Send {
+        id: 92,
+        line: "M3 S0".into(),
     });
     rig.wait(Duration::from_secs(3), |_, events| {
         events.iter().any(|e| {
             matches!(
                 e,
                 Event::LineDone {
-                    id: 90,
+                    id: 92,
                     error: None
                 }
             )
         })
     });
-    rig.handle.send(Command::ToggleSpindle);
-    let on = rig.wait(Duration::from_secs(3), |s, _| {
-        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Clockwise)
-    });
-    assert_eq!(on.status.unwrap().spindle, Some(8000.0));
-    let seq = on.status_sequence;
+    let seq = rig.handle.snapshot().status_sequence;
     rig.wait(Duration::from_secs(1), |s, _| s.status_sequence > seq + 1);
-    assert_eq!(
-        rig.handle.snapshot().status.unwrap().spindle_state,
-        Some(SpindleState::Clockwise)
-    );
-    rig.handle.send(Command::ToggleSpindle);
-    rig.wait(Duration::from_secs(3), |s, _| {
-        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
-    });
-    rig.handle.send(Command::Send {
-        id: 91,
-        line: "M4".into(),
-    });
-    rig.wait(Duration::from_secs(3), |s, _| {
-        s.status.as_ref().and_then(|s| s.spindle_state.as_ref())
-            == Some(&SpindleState::Counterclockwise)
-    });
-    rig.handle.send(Command::ToggleSpindle);
-    rig.wait(Duration::from_secs(3), |s, _| {
-        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
-    });
-    rig.handle.send(Command::ToggleSpindle);
+    assert_eq!(spindle(&rig.handle.snapshot()), Some(SpindleState::Off));
+    rig.handle.send(Command::ToggleSpindle { rpm: 12000.0 });
     let on = rig.wait(Duration::from_secs(3), |s, _| {
-        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Clockwise)
+        spindle(s) == Some(SpindleState::Clockwise)
     });
-    assert_eq!(on.status.unwrap().spindle, Some(8000.0));
+    assert_eq!(on.status.unwrap().spindle, Some(12000.0));
+    rig.handle.send(Command::ToggleSpindle { rpm: 12000.0 });
+    rig.wait(Duration::from_secs(3), |s, _| {
+        spindle(s) == Some(SpindleState::Off)
+    });
+
+    for (rpm, why) in [(0.0, "above 0"), (30000.0, "maximum")] {
+        rig.handle.send(Command::ToggleSpindle { rpm });
+        rig.wait(Duration::from_secs(3), |_, e| {
+            e.iter()
+                .any(|e| matches!(e, Event::Rejected(t) if t.contains(why)))
+        });
+    }
     let lines: Vec<_> = rig
         .sim
         .stats()
@@ -77,12 +95,19 @@ fn spindle_toggle_reports_state_and_retains_speed() {
                 None
             }
         })
+        .filter(|l| l.starts_with('M'))
         .collect();
-    assert!(lines.iter().filter(|l| l.as_str() == "M3").count() >= 2);
-    assert_eq!(lines.iter().filter(|l| l.as_str() == "M5").count(), 2);
+    assert_eq!(
+        lines,
+        ["M3S8000", "M5", "M4S5000", "M5", "M3S0", "M3S12000", "M5"]
+    );
+    rig.handle.send(Command::ToggleSpindle { rpm: 8000.0 });
+    rig.wait(Duration::from_secs(3), |s, _| {
+        spindle(s) == Some(SpindleState::Clockwise)
+    });
     rig.handle.send(Command::Reset);
     rig.wait(Duration::from_secs(3), |s, _| {
-        s.status.as_ref().and_then(|s| s.spindle_state.as_ref()) == Some(&SpindleState::Off)
+        spindle(s) == Some(SpindleState::Off)
     });
 }
 
@@ -94,7 +119,7 @@ fn spindle_toggle_is_refused_during_jobs_macros_and_invalid_controller_modes() {
     }));
     rig.start("busy", &program);
     rig.wait(Duration::from_secs(3), |s, _| s.run == RunView::Running);
-    rig.handle.send(Command::ToggleSpindle);
+    rig.handle.send(Command::ToggleSpindle { rpm: 8000.0 });
     rig.wait(Duration::from_secs(3), |_, e| {
         e.iter()
             .any(|e| matches!(e, Event::Rejected(t) if t.contains("spindle toggle")))
@@ -104,7 +129,7 @@ fn spindle_toggle_is_refused_during_jobs_macros_and_invalid_controller_modes() {
             .stats()
             .events
             .iter()
-            .any(|e| matches!(e, SimEvent::Line(l) if l == "M3" || l == "M5"))
+            .any(|e| matches!(e, SimEvent::Line(l) if l.starts_with("M3") || l == "M5"))
     );
 
     let mut rig = Rig::fast();
@@ -115,7 +140,7 @@ fn spindle_toggle_is_refused_during_jobs_macros_and_invalid_controller_modes() {
         reply,
     });
     assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
-    rig.handle.send(Command::ToggleSpindle);
+    rig.handle.send(Command::ToggleSpindle { rpm: 8000.0 });
     rig.wait(Duration::from_secs(3), |_, e| {
         e.iter()
             .any(|e| matches!(e, Event::Rejected(t) if t.contains("macro")))
@@ -125,14 +150,14 @@ fn spindle_toggle_is_refused_during_jobs_macros_and_invalid_controller_modes() {
             .stats()
             .events
             .iter()
-            .any(|e| matches!(e, SimEvent::Line(l) if l == "M3" || l == "M5"))
+            .any(|e| matches!(e, SimEvent::Line(l) if l.starts_with("M3") || l == "M5"))
     );
 
     let mut rig = Rig::new(Options {
         report_inches: true,
         ..Options::default()
     });
-    rig.handle.send(Command::ToggleSpindle);
+    rig.handle.send(Command::ToggleSpindle { rpm: 8000.0 });
     rig.wait(Duration::from_secs(3), |_, e| {
         e.iter()
             .any(|e| matches!(e, Event::Rejected(t) if t.contains("metric")))
@@ -142,7 +167,7 @@ fn spindle_toggle_is_refused_during_jobs_macros_and_invalid_controller_modes() {
             .stats()
             .events
             .iter()
-            .any(|e| matches!(e, SimEvent::Line(l) if l == "M3" || l == "M5"))
+            .any(|e| matches!(e, SimEvent::Line(l) if l.starts_with("M3") || l == "M5"))
     );
 }
 
