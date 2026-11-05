@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -25,6 +26,7 @@ const JOG_AHEAD: f64 = 3.0;
 #[derive(Debug)]
 pub enum Command {
     Connect(String),
+    Subscribe(Sender<Event>),
     Send { id: u64, line: String },
     Attach { name: String, device: Device },
     Disconnect,
@@ -196,6 +198,7 @@ impl Handle {
         let engine = Engine {
             rx,
             events: etx,
+            listeners: RefCell::new(Vec::new()),
             shared: snapshot.clone(),
             notify: Box::new(notify),
             published: Snapshot::default(),
@@ -234,6 +237,35 @@ impl Handle {
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
         self.events.try_iter()
     }
+
+    pub fn remote(&self) -> Remote {
+        Remote {
+            tx: self.tx.clone(),
+            snapshot: self.snapshot.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Remote {
+    tx: Sender<Command>,
+    snapshot: Arc<Mutex<Snapshot>>,
+}
+
+impl Remote {
+    pub fn send(&self, command: Command) {
+        let _ = self.tx.send(command);
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot.lock().unwrap().clone()
+    }
+
+    pub fn subscribe(&self) -> Receiver<Event> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Subscribe(tx));
+        rx
+    }
 }
 
 impl Drop for Handle {
@@ -248,6 +280,7 @@ impl Drop for Handle {
 struct Engine {
     rx: Receiver<Command>,
     events: Sender<Event>,
+    listeners: RefCell<Vec<Sender<Event>>>,
     shared: Arc<Mutex<Snapshot>>,
     notify: Box<dyn Fn() + Send>,
     published: Snapshot,
@@ -298,6 +331,9 @@ impl Engine {
 
     fn emit(&self, event: Event) {
         log::debug!("event {event:?}");
+        self.listeners
+            .borrow_mut()
+            .retain(|l| l.send(event.clone()).is_ok());
         let _ = self.events.send(event);
         (self.notify)();
     }
@@ -411,6 +447,7 @@ impl Engine {
                 self.want = None;
                 self.attach(&name, device.0);
             }
+            Command::Subscribe(listener) => self.listeners.borrow_mut().push(listener),
             Command::Send { id, line } => self.send_line(id, line),
             Command::Disconnect => {
                 self.want = None;

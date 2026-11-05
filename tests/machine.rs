@@ -478,3 +478,23 @@ fn lines_are_refused_while_a_job_runs() {
             .any(|e| matches!(e, Event::LineDone { id: 7, error: Some(m) } if m.contains("busy")))
     });
 }
+
+#[test]
+fn remote_listeners_get_events() {
+    let mut rig = Rig::fast();
+    rig.idle();
+    let remote = rig.handle.remote();
+    let first = remote.subscribe();
+    let second = remote.clone().subscribe();
+    drop(second);
+    remote.send(Command::Send {
+        id: 9,
+        line: "G0 X1".into(),
+    });
+    let got = first.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(got, Event::LineDone { id: 9, error: None });
+    rig.wait(Duration::from_secs(5), |_, e| {
+        e.contains(&Event::LineDone { id: 9, error: None })
+    });
+    assert!(remote.snapshot().link == Link::Ready);
+}
