@@ -82,6 +82,10 @@ pub enum Event {
         id: u64,
         error: Option<String>,
     },
+    Probe {
+        mpos: [f64; 3],
+        hit: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -796,7 +800,11 @@ impl Engine {
                 self.settings.insert(key, value);
             }
             Message::Msg(text) => self.emit(Event::Message(text)),
-            Message::ParserState(_) | Message::Probe { .. } | Message::Feedback(_) => {}
+            Message::Probe { position, hit } => self.emit(Event::Probe {
+                mpos: position,
+                hit,
+            }),
+            Message::ParserState(_) | Message::Feedback(_) => {}
             Message::Other(text) => {
                 if !text.is_empty() {
                     log::debug!("unhandled line {text:?}");

@@ -498,3 +498,37 @@ fn remote_listeners_get_events() {
     });
     assert!(remote.snapshot().link == Link::Ready);
 }
+
+#[test]
+fn probe_results_arrive_as_events() {
+    let mut rig = Rig::new(Options {
+        scale: 20.0,
+        probe_z: Some(-3.0),
+        ..Options::default()
+    });
+    rig.idle();
+    rig.handle.send(Command::Send {
+        id: 1,
+        line: "G38.2 Z-10 F200".into(),
+    });
+    rig.wait(Duration::from_secs(10), |_, e| {
+        e.contains(&Event::LineDone { id: 1, error: None })
+    });
+    let probe = rig
+        .events
+        .iter()
+        .position(|e| matches!(e, Event::Probe { .. }));
+    let done = rig
+        .events
+        .iter()
+        .position(|e| *e == Event::LineDone { id: 1, error: None });
+    assert!(probe < done);
+    assert!(rig.events.contains(&Event::Probe {
+        mpos: [0.0, 0.0, -3.0],
+        hit: true
+    }));
+    let s = rig.wait(Duration::from_secs(5), |s, _| {
+        s.status.as_ref().is_some_and(|st| st.pins.contains('P'))
+    });
+    assert!(s.mpos.unwrap()[2] < -3.0);
+}

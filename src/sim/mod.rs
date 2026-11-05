@@ -12,6 +12,7 @@ pub struct Options {
     pub scale: f64,
     pub accel: f64,
     pub settings10: u8,
+    pub probe_z: Option<f64>,
 }
 
 impl Default for Options {
@@ -21,6 +22,7 @@ impl Default for Options {
             scale: 1.0,
             accel: 200.0,
             settings10: 1,
+            probe_z: None,
         }
     }
 }
@@ -61,6 +63,7 @@ struct Move {
     feed: f64,
     jog: bool,
     dwell: f64,
+    probe: u8,
 }
 
 pub(crate) struct Machine {
@@ -74,6 +77,7 @@ pub(crate) struct Machine {
     speed: f64,
     hold: bool,
     stuck_hold: bool,
+    pending_ok: bool,
     cancel_jog: bool,
     check: bool,
     alarm: bool,
@@ -156,6 +160,7 @@ impl Machine {
             speed: 0.0,
             hold: false,
             stuck_hold: false,
+            pending_ok: false,
             cancel_jog: false,
             check: false,
             alarm: options.homing,
@@ -228,6 +233,9 @@ impl Machine {
             ));
         }
         fields.push(format!("FS:{:.0},0", self.speed * 60.0));
+        if self.touching() {
+            fields.push("Pn:P".into());
+        }
         self.reports += 1;
         if self.wco_changed || self.reports.is_multiple_of(10) {
             fields.push(format!(
@@ -296,6 +304,7 @@ impl Machine {
         (line.starts_with('$') && !line.starts_with("$J="))
             || line.contains("G4")
             || line.contains("G10")
+            || line.contains("G38")
     }
 
     fn execute(&mut self, line: &str) -> Result<(), u16> {
@@ -312,8 +321,8 @@ impl Machine {
         for (c, v) in &ws {
             if *c == 'G'
                 && ![
-                    0.0, 1.0, 2.0, 3.0, 4.0, 10.0, 17.0, 18.0, 19.0, 20.0, 21.0, 53.0, 54.0, 80.0,
-                    90.0, 91.0, 94.0,
+                    0.0, 1.0, 2.0, 3.0, 4.0, 10.0, 17.0, 18.0, 19.0, 20.0, 21.0, 38.2, 38.3, 53.0,
+                    54.0, 80.0, 90.0, 91.0, 94.0,
                 ]
                 .iter()
                 .any(|g| (g - v).abs() < 1e-6)
@@ -358,11 +367,38 @@ impl Machine {
                     feed: 0.0,
                     jog: false,
                     dwell: get(&ws, 'P').unwrap_or(0.0),
+                    probe: 0,
                 });
             }
             return Ok(());
         }
         let has_axes = ws.iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z'));
+        if has_g(&ws, 38.2) || has_g(&ws, 38.3) {
+            if !has_axes {
+                return Err(26);
+            }
+            if self.feed <= 0.0 {
+                return Err(22);
+            }
+            let target = self.target(&ws, self.absolute, false);
+            if self.check {
+                return Ok(());
+            }
+            if self.touching() {
+                self.alarm = true;
+                self.say("ALARM:4");
+                return Ok(());
+            }
+            self.planner.push_back(Move {
+                target,
+                feed: self.feed,
+                jog: false,
+                dwell: 0.0,
+                probe: if has_g(&ws, 38.2) { 2 } else { 3 },
+            });
+            self.pending_ok = true;
+            return Ok(());
+        }
         if !has_axes {
             return Ok(());
         }
@@ -383,6 +419,7 @@ impl Machine {
                 feed: if rapid { -feed } else { feed },
                 jog: false,
                 dwell: 0.0,
+                probe: 0,
             });
         }
         Ok(())
@@ -457,6 +494,7 @@ impl Machine {
                     feed,
                     jog: true,
                     dwell: 0.0,
+                    probe: 0,
                 });
                 Ok(())
             }
@@ -538,8 +576,33 @@ impl Machine {
         self.ov_changed = true;
     }
 
+    fn touching(&self) -> bool {
+        self.options
+            .probe_z
+            .is_some_and(|z| self.mpos[2] <= z + 1e-9)
+    }
+
+    fn probe_done(&mut self, at: [f64; 3], hit: bool, alarm: bool) {
+        self.say(&format!(
+            "[PRB:{:.3},{:.3},{:.3}:{}]",
+            at[0],
+            at[1],
+            at[2],
+            u8::from(hit)
+        ));
+        if alarm {
+            self.alarm = true;
+            self.say("ALARM:5");
+        }
+        self.say("ok");
+        self.pending_ok = false;
+    }
+
     fn parse_lines(&mut self) {
         while let Some(idx) = self.rx.iter().position(|&b| b == b'\n') {
+            if self.pending_ok {
+                break;
+            }
             if self.planner.len() >= PLANNER {
                 break;
             }
@@ -557,6 +620,7 @@ impl Machine {
             self.stats.lines += 1;
             self.stats.events.push(SimEvent::Line(line.clone()));
             match self.execute(&line) {
+                Ok(()) if self.pending_ok => {}
                 Ok(()) => self.say("ok"),
                 Err(code) => {
                     self.stats.errors.push((line, code));
@@ -611,9 +675,28 @@ impl Machine {
                 }
                 self.speed = rate.min(accel * budget).max(1e-6);
             }
-            let d: Vec<f64> = (0..3).map(|i| mv.target[i] - self.mpos[i]).collect();
+            let probe = mv.probe;
+            let target = mv.target;
+            let d: Vec<f64> = (0..3).map(|i| target[i] - self.mpos[i]).collect();
             let dist = d.iter().map(|x| x * x).sum::<f64>().sqrt();
             let step = self.speed * budget;
+            if probe != 0
+                && let Some(pz) = self.options.probe_z
+                && dist > 0.0
+                && d[2] < 0.0
+            {
+                let u: Vec<f64> = d.iter().map(|x| x / dist).collect();
+                let reach = (self.mpos[2] - pz) / -u[2];
+                if reach <= step.min(dist) {
+                    let contact = [0, 1, 2].map(|i| self.mpos[i] + u[i] * reach);
+                    let coast = (self.speed * self.speed / (2.0 * accel)).min(dist - reach);
+                    self.mpos = [0, 1, 2].map(|i| contact[i] + u[i] * coast);
+                    self.speed = 0.0;
+                    self.planner.pop_front();
+                    self.probe_done(contact, true, false);
+                    return;
+                }
+            }
             if dist <= step {
                 self.mpos = mv.target;
                 budget -= if self.speed > 0.0 {
@@ -622,6 +705,11 @@ impl Machine {
                     budget
                 };
                 self.planner.pop_front();
+                if probe != 0 {
+                    self.speed = 0.0;
+                    self.probe_done(target, false, probe == 2);
+                    return;
+                }
             } else {
                 for (i, delta) in d.iter().enumerate() {
                     self.mpos[i] += delta * step / dist;
@@ -782,6 +870,66 @@ mod tests {
         d.write_all(&[b'G'; 130]).unwrap();
         assert_eq!(sim.stats().overflows, 3);
         assert_eq!(sim.stats().max_rx, 127);
+    }
+
+    fn run_until_quiet(d: &mut Device) -> String {
+        let mut out = String::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut buf = [0u8; 256];
+        while Instant::now() < deadline {
+            if let Ok(n) = d.read(&mut buf) {
+                out.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if out.contains("ok\r\n") && !out.trim_end().ends_with(']') {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn probe_stops_on_the_surface() {
+        let sim = Sim::new(Options {
+            scale: 20.0,
+            probe_z: Some(-5.0),
+            ..Options::default()
+        });
+        let mut d = sim.device();
+        let _ = read_line(&mut d);
+        let _ = read_line(&mut d);
+        d.write_all(b"G38.2 Z-20 F300\n").unwrap();
+        let out = run_until_quiet(&mut d);
+        assert!(out.contains("[PRB:0.000,0.000,-5.000:1]"), "{out}");
+        assert!(out.find("[PRB").unwrap() < out.find("ok").unwrap());
+        let z = sim.stats().mpos[2];
+        assert!(z < -5.0 && z > -5.5, "coasted to {z}");
+        d.write_all(b"?").unwrap();
+        assert!(read_line(&mut d).contains("Pn:P"));
+        d.write_all(b"G38.2 Z-20 F300\n").unwrap();
+        let out = run_until_quiet(&mut d);
+        assert!(out.contains("ALARM:4"), "{out}");
+    }
+
+    #[test]
+    fn probe_miss_raises_alarm_for_g38_2_only() {
+        let sim = Sim::new(Options {
+            scale: 20.0,
+            probe_z: Some(-50.0),
+            ..Options::default()
+        });
+        let mut d = sim.device();
+        let _ = read_line(&mut d);
+        let _ = read_line(&mut d);
+        d.write_all(b"G38.3 Z-2 F600\n").unwrap();
+        let out = run_until_quiet(&mut d);
+        assert!(
+            out.contains("[PRB:0.000,0.000,-2.000:0]") && !out.contains("ALARM"),
+            "{out}"
+        );
+        d.write_all(b"G38.2 Z-4 F600\n").unwrap();
+        let out = run_until_quiet(&mut d);
+        assert!(out.contains(":0]") && out.contains("ALARM:5"), "{out}");
+        assert!(sim.stats().alarm);
     }
 
     #[test]
