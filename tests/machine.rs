@@ -387,3 +387,23 @@ fn work_position_form_derives_machine_position() {
     assert!(s.status.as_ref().unwrap().mpos.is_none());
     assert!(close(s.mpos.unwrap(), [2.0, 0.0, 0.0]), "{s:?}");
 }
+
+#[test]
+fn stalled_stop_asks_and_resets_on_request() {
+    let (mut rig, _) = stop_rig();
+    rig.sim.stick_hold(true);
+    rig.handle.send(Command::Stop);
+    let s = rig.wait(Duration::from_secs(10), |_, e| {
+        e.iter().any(|e| matches!(e, Event::StopStalled { .. }))
+    });
+    assert_eq!(s.run, RunView::Stopping);
+    assert_eq!(s.state(), Some(&State::Hold(1)));
+    assert_eq!(rig.sim.stats().resets, 0);
+    rig.handle.send(Command::ResetNow);
+    rig.wait(Duration::from_secs(10), |_, e| {
+        e.iter().any(|e| matches!(e, Event::JobStopped { .. }))
+    });
+    rig.idle();
+    let stats = rig.sim.stats();
+    assert_eq!((stats.holds, stats.resets), (1, 1));
+}

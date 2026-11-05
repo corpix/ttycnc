@@ -16,6 +16,8 @@ const BANNER_WAIT: Duration = Duration::from_millis(2500);
 const STATUS_LOST: Duration = Duration::from_secs(2);
 const BANNER_LOST: Duration = Duration::from_secs(5);
 const RECONNECT: Duration = Duration::from_secs(2);
+const STALL_FIRST: Duration = Duration::from_secs(3);
+const STALL_AGAIN: Duration = Duration::from_secs(10);
 const JOG_SLICE: f64 = 0.15;
 const JOG_AHEAD: f64 = 3.0;
 
@@ -37,6 +39,7 @@ pub enum Command {
     Hold,
     Resume,
     Stop,
+    ResetNow,
     Override(Realtime),
     Quit,
 }
@@ -68,6 +71,9 @@ pub enum Event {
     },
     Rejected(String),
     Notice(String),
+    StopStalled {
+        waited: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -185,6 +191,7 @@ impl Handle {
             overrides: Overrides::default(),
             settings: BTreeMap::new(),
             jog: None,
+            stall: None,
         };
         let thread = std::thread::Builder::new()
             .name("machine".into())
@@ -236,6 +243,7 @@ struct Engine {
     overrides: Overrides,
     settings: BTreeMap<u16, String>,
     jog: Option<Continuous>,
+    stall: Option<Instant>,
 }
 
 impl Engine {
@@ -478,6 +486,20 @@ impl Engine {
                 }
             }
             Command::Stop => self.stop(),
+            Command::ResetNow => {
+                if let Run::Stopping {
+                    phase: StopPhase::WaitStill,
+                    ..
+                } = self.run
+                {
+                    self.emit(Event::Notice(
+                        "reset while the controller reports motion; position may be lost".into(),
+                    ));
+                    self.reset_now();
+                } else {
+                    self.reject("nothing is waiting to stop");
+                }
+            }
             Command::Override(r) => {
                 if self.ready() {
                     self.realtime(r);
@@ -538,6 +560,7 @@ impl Engine {
             self.realtime(Realtime::Hold);
         }
         self.jog = None;
+        self.stall = None;
         if let Some(conn) = self.conn.as_mut() {
             conn.outbox.clear();
         }
@@ -873,6 +896,13 @@ impl Engine {
                         "no status from the controller; reset sent without waiting".into(),
                     ));
                     self.reset_now();
+                }
+                StopPhase::WaitStill if since.elapsed() > STALL_FIRST => {
+                    if self.stall.is_none_or(|t| t.elapsed() > STALL_AGAIN) {
+                        let waited = since.elapsed().as_secs_f64();
+                        self.stall = Some(Instant::now());
+                        self.emit(Event::StopStalled { waited });
+                    }
                 }
                 StopPhase::WaitBanner if since.elapsed() > BANNER_LOST => {
                     self.emit(Event::Notice("no restart message after reset".into()));

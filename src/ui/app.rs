@@ -36,6 +36,9 @@ pub enum Dialog {
     ConfirmStart {
         errors: usize,
     },
+    StopStalled {
+        waited: f64,
+    },
 }
 
 pub struct TouchJog {
@@ -167,10 +170,16 @@ impl App {
                 }
                 Event::Rejected(why) => self.notify(why),
                 Event::Notice(text) => self.notify(text),
+                Event::StopStalled { waited } => self.dialog = Some(Dialog::StopStalled { waited }),
             }
         }
         if matches!(self.dialog, Some(Dialog::JobError { .. }))
             && self.snap.run != RunView::HeldOnError
+        {
+            self.dialog = None;
+        }
+        if matches!(self.dialog, Some(Dialog::StopStalled { .. }))
+            && self.snap.run != RunView::Stopping
         {
             self.dialog = None;
         }
@@ -275,7 +284,14 @@ impl App {
                 }
                 self.send(Command::Unlock);
             }
-            Action::Reset => self.send(Command::Reset),
+            Action::Reset => {
+                if matches!(self.dialog, Some(Dialog::StopStalled { .. })) {
+                    self.dialog = None;
+                    self.send(Command::ResetNow);
+                } else {
+                    self.send(Command::Reset);
+                }
+            }
             Action::CheckMode => self.send(Command::CheckMode),
             Action::HoldResume => {
                 let held = matches!(self.snap.run, RunView::Holding | RunView::HeldOnError)
@@ -342,7 +358,7 @@ impl App {
                 Some(Dialog::ConfirmStop) => self.send(Command::Stop),
                 Some(Dialog::ConfirmStart { .. }) => self.start(),
                 Some(Dialog::JobError { .. }) => self.send(Command::Resume),
-                Some(Dialog::Alarm { .. }) | None => {}
+                Some(Dialog::Alarm { .. } | Dialog::StopStalled { .. }) | None => {}
             },
             Action::Cancel => match self.dialog.take() {
                 Some(Dialog::JobError { .. }) => self.send(Command::Stop),
@@ -581,6 +597,33 @@ impl App {
                     ("Go on (Esc)", Action::Cancel),
                 ],
             ),
+            Dialog::StopStalled { waited } => {
+                let (state, _) = style::state_label(&self.snap);
+                let m = self.snap.mpos;
+                let feed = self
+                    .snap
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.feed)
+                    .unwrap_or(0.0);
+                (
+                    "Machine still moving?".into(),
+                    format!(
+                        "Feed hold was sent {waited:.0} s ago, but the controller still reports \
+                         {state} at X{} Y{} Z{}, feed {feed:.0}.\n\
+                         Reset now ends the job at once. If the machine is really moving, \
+                         the position is lost and it must be homed again. \
+                         Wait gives it more time.",
+                        style::number(m.map(|p| p[0])).trim(),
+                        style::number(m.map(|p| p[1])).trim(),
+                        style::number(m.map(|p| p[2])).trim(),
+                    ),
+                    vec![
+                        ("Wait (Enter)", Action::Confirm),
+                        ("Reset now (r)", Action::Reset),
+                    ],
+                )
+            }
             Dialog::ConfirmStart { errors } => (
                 "Start anyway?".into(),
                 format!("The file has {errors} lines the controller will reject."),

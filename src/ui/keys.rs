@@ -118,6 +118,7 @@ pub fn map(
                 Key::Space if !repeat => Some(Action::HoldResume),
                 Key::U => Some(Action::Unlock),
                 Key::H => Some(Action::Home),
+                Key::R => Some(Action::Reset),
                 _ => None,
             };
         }
