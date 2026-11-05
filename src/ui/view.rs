@@ -23,14 +23,16 @@ pub enum Projection {
     Bottom,
     Left,
     Right,
+    Iso,
 }
 
 impl Projection {
-    pub const ALL: [Projection; 4] = [
+    pub const ALL: [Projection; 5] = [
         Projection::Top,
         Projection::Bottom,
         Projection::Left,
         Projection::Right,
+        Projection::Iso,
     ];
 
     pub fn name(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Projection {
             Self::Bottom => "Bottom",
             Self::Left => "Left",
             Self::Right => "Right",
+            Self::Iso => "Iso",
         }
     }
 
@@ -53,6 +56,10 @@ impl Projection {
             Self::Bottom => [x, -y],
             Self::Left => [-y, z],
             Self::Right => [y, z],
+            Self::Iso => [
+                (x + y) * std::f32::consts::FRAC_1_SQRT_2,
+                (y - x + 2.0 * z) / 6f32.sqrt(),
+            ],
         }
     }
 }
@@ -265,8 +272,24 @@ impl App {
 
         let o = transform.screen(0.0, 0.0);
         let s = Stroke::new(1.0, ORIGIN);
-        painter.line_segment([o - egui::vec2(6.0, 0.0), o + egui::vec2(6.0, 0.0)], s);
-        painter.line_segment([o - egui::vec2(0.0, 6.0), o + egui::vec2(0.0, 6.0)], s);
+        for (i, name) in ["X", "Y", "Z"].iter().enumerate() {
+            let mut axis = [0.0; 3];
+            axis[i] = 1.0;
+            let [u, v] = projection.project(axis);
+            let dir = egui::vec2(u, -v);
+            if dir.length() < 0.1 {
+                continue;
+            }
+            let tip = o + dir.normalized() * 12.0 * dir.length().min(1.0);
+            painter.line_segment([o, tip], s);
+            painter.text(
+                tip + dir.normalized() * 6.0,
+                egui::Align2::CENTER_CENTER,
+                name,
+                egui::FontId::proportional(10.0),
+                ORIGIN,
+            );
+        }
 
         if let Some(t) = tool {
             let p = transform.screen(t[0], t[1]);
@@ -367,7 +390,21 @@ mod tests {
         assert_eq!(Projection::Bottom.project(p), [1.0, -2.0]);
         assert_eq!(Projection::Left.project(p), [-2.0, 3.0]);
         assert_eq!(Projection::Right.project(p), [2.0, 3.0]);
-        assert_eq!(Projection::Right.next(), Projection::Top);
+        assert_eq!(Projection::Right.next(), Projection::Iso);
+        assert_eq!(Projection::Iso.next(), Projection::Top);
+    }
+
+    #[test]
+    fn iso_shows_x_down_right_y_up_right_z_up() {
+        let iso = |p| Projection::Iso.project(p);
+        let [xu, xv] = iso([1.0, 0.0, 0.0]);
+        let [yu, yv] = iso([0.0, 1.0, 0.0]);
+        let [zu, zv] = iso([0.0, 0.0, 1.0]);
+        assert!(xu > 0.0 && xv < 0.0);
+        assert!(yu > 0.0 && yv > 0.0);
+        assert!(zu == 0.0 && zv > 0.0);
+        assert!((xu.hypot(xv) - yu.hypot(yv)).abs() < 1e-6);
+        assert!((xu.hypot(xv) - zv).abs() < 1e-6);
     }
 
     #[test]

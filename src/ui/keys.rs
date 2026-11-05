@@ -225,6 +225,7 @@ pub fn map(
                 (Key::B, _) => Some(Action::Projection(Projection::Bottom)),
                 (Key::L, _) => Some(Action::Projection(Projection::Left)),
                 (Key::R, _) => Some(Action::Projection(Projection::Right)),
+                (Key::I, _) => Some(Action::Projection(Projection::Iso)),
                 (Key::V, _) => Some(Action::NextProjection),
                 _ => None,
             }
