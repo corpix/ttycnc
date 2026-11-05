@@ -16,7 +16,7 @@ Grbl 1.1 machine and any Linux box with X11 and OpenGL ES 2.0.
 | ![Jog](doc/screenshots/jog.png) | ![Files](doc/screenshots/files.png) |
 | **Jog**: position, step size, jog pad, home, unlock, work zero. | **Files**: pick a file, see its size, run time and anything Grbl would reject. |
 | ![Run](doc/screenshots/run.png) | ![View](doc/screenshots/view.png) |
-| **Run**: progress, time left, hold, stop, feed and spindle overrides. | **View**: the toolpath from above, what is already cut, where the tool is. |
+| **Run**: progress, time left, hold, stop, feed and spindle overrides. | **View**: the toolpath from the top, a side or in isometric, what is already cut, where the tool is. |
 
 A Device screen picks the serial port and holds the jog settings.
 
