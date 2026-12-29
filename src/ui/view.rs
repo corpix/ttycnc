@@ -9,6 +9,7 @@ use crate::gcode::{Kind, PathPoint, Program};
 
 const MARGIN: f32 = 8.0;
 const MIN_STEP: f32 = 0.75;
+const PATH_MATCH_MM: f32 = 0.02;
 const RAPID: Color32 = Color32::from_gray(90);
 const REMAINING: Color32 = Color32::from_gray(200);
 const DONE: Color32 = Color32::from_rgb(102, 187, 106);
@@ -27,6 +28,7 @@ pub struct ViewState {
     fit_center: [f32; 2],
     tool: Option<[f32; 2]>,
     span: [f32; 2],
+    pub(super) finished_program: Option<Arc<Program>>,
 }
 
 impl Default for ViewState {
@@ -39,6 +41,7 @@ impl Default for ViewState {
             fit_center: [0.0; 2],
             tool: None,
             span: [1.0; 2],
+            finished_program: None,
         }
     }
 }
@@ -268,6 +271,7 @@ impl Transform {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dot {
     pos: [f32; 2],
+    index: usize,
     line: u32,
     kind: Kind,
 }
@@ -277,6 +281,7 @@ pub fn decimate(path: &[PathPoint], projection: Projection, tolerance: f32) -> V
     for (i, p) in path.iter().enumerate() {
         let dot = Dot {
             pos: projection.project(p.pos),
+            index: i,
             line: p.line,
             kind: p.kind,
         };
@@ -295,6 +300,42 @@ pub fn decimate(path: &[PathPoint], projection: Projection, tolerance: f32) -> V
         }
     }
     out
+}
+
+fn active_edge(path: &[PathPoint], line: u32, tool: [f32; 3]) -> Option<usize> {
+    let start = path.partition_point(|p| p.line < line).max(1);
+    let end = path.partition_point(|p| p.line <= line);
+    let mut best = None;
+    let mut best_distance = PATH_MATCH_MM * PATH_MATCH_MM;
+    for i in start..end {
+        if path[i].kind == Kind::Jump {
+            continue;
+        }
+        let a = path[i - 1].pos;
+        let delta = [0, 1, 2].map(|axis| path[i].pos[axis] - a[axis]);
+        let length_squared = delta.iter().map(|d| d * d).sum::<f32>();
+        if length_squared == 0.0 {
+            continue;
+        }
+        let from_start = [0, 1, 2].map(|axis| tool[axis] - a[axis]);
+        let fraction = (delta
+            .iter()
+            .zip(from_start)
+            .map(|(d, p)| d * p)
+            .sum::<f32>()
+            / length_squared)
+            .clamp(0.0, 1.0);
+        let distance = delta
+            .iter()
+            .zip(from_start)
+            .map(|(d, p)| (p - d * fraction).powi(2))
+            .sum::<f32>();
+        if distance < best_distance {
+            best_distance = distance;
+            best = Some(i);
+        }
+    }
+    best
 }
 
 pub struct ViewCache {
@@ -338,20 +379,30 @@ impl App {
             return;
         };
         let program = loaded.program.clone();
-        let acked = self
+        let job = self
             .snap
             .job
             .as_ref()
-            .filter(|j| j.name == loaded.name && j.total == program.lines.len())
-            .map(|j| j.acked as u32);
+            .filter(|j| j.name == loaded.name && j.total == program.lines.len());
+        let active_line = job
+            .filter(|j| j.errors == 0)
+            .and_then(|j| j.executing)
+            .and_then(|line| u32::try_from(line).ok());
+        let finished = job.is_none()
+            && self
+                .view
+                .finished_program
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(p, &program));
         let w = self.snap.wpos;
         let projection = self.view.projection;
-        let tool = w.map(|p| projection.project([p[0] as f32, p[1] as f32, p[2] as f32]));
+        let tool_xyz = w.map(|p| p.map(|axis| axis as f32));
+        let tool = tool_xyz.map(|p| projection.project(p));
         let mut clicked = None;
         ui.horizontal(|ui| {
-            if let Some(acked) = acked {
+            if let Some(job) = job {
                 let total = program.lines.len().max(1) as f32;
-                ui.label(format!("{:.0}%", acked as f32 / total * 100.0));
+                ui.label(format!("{:.0}% queued", job.acked as f32 / total * 100.0));
             }
             let zoom = self.view.zoom;
             if zoom > 1.0 {
@@ -441,7 +492,15 @@ impl App {
             StrokeKind::Inside,
         );
         let painter = painter.with_clip_rect(rect.shrink(1.0));
-        let done_until = acked.unwrap_or(0);
+        let done_until = if finished {
+            u32::MAX
+        } else {
+            active_line.unwrap_or(0)
+        };
+        let mut split = active_line
+            .zip(tool_xyz)
+            .and_then(|(line, xyz)| active_edge(&program.path, line, xyz))
+            .zip(tool);
         let mut run: Vec<Pos2> = Vec::new();
         let mut run_stroke = Stroke::NONE;
         let flush = |run: &mut Vec<Pos2>, stroke: Stroke| {
@@ -450,13 +509,7 @@ impl App {
             }
             run.clear();
         };
-        for dot in &cache.dots {
-            let stroke = match dot.kind {
-                Kind::Jump => Stroke::NONE,
-                Kind::Rapid => Stroke::new(1.0, RAPID),
-                Kind::Cut if dot.line < done_until => Stroke::new(2.0, DONE),
-                Kind::Cut => Stroke::new(1.0, REMAINING),
-            };
+        let mut draw = |pos: [f32; 2], stroke: Stroke| {
             if stroke != run_stroke {
                 let last = run.last().copied();
                 flush(&mut run, run_stroke);
@@ -468,7 +521,32 @@ impl App {
             if stroke == Stroke::NONE {
                 run.clear();
             }
-            run.push(transform.screen(dot.pos[0], dot.pos[1]));
+            run.push(transform.screen(pos[0], pos[1]));
+        };
+        for dot in &cache.dots {
+            if let Some((index, pos)) = split
+                && dot.index >= index
+            {
+                let stroke = if program.path[index].kind == Kind::Rapid {
+                    Stroke::new(1.0, RAPID)
+                } else {
+                    Stroke::new(2.0, DONE)
+                };
+                draw(pos, stroke);
+                split = None;
+            }
+            let stroke = match dot.kind {
+                Kind::Jump => Stroke::NONE,
+                Kind::Rapid => Stroke::new(1.0, RAPID),
+                Kind::Cut
+                    if dot.line < done_until
+                        || split.is_some() && Some(dot.line) == active_line =>
+                {
+                    Stroke::new(2.0, DONE)
+                }
+                Kind::Cut => Stroke::new(1.0, REMAINING),
+            };
+            draw(dot.pos, stroke);
         }
         flush(&mut run, run_stroke);
 
@@ -756,5 +834,31 @@ mod tests {
         assert!(kinds.contains(&Kind::Rapid));
         let fine = decimate(&path, Projection::Top, 0.005);
         assert_eq!(fine.len(), path.len());
+    }
+
+    #[test]
+    fn active_edge_matches_in_xyz_even_when_iso_paths_overlap() {
+        let path = [
+            pt(0.0, 0, Kind::Jump),
+            pt(10.0, 1, Kind::Cut),
+            PathPoint {
+                pos: [1.0, -1.0, 1.0],
+                line: 2,
+                kind: Kind::Jump,
+            },
+            PathPoint {
+                pos: [11.0, -1.0, 1.0],
+                line: 3,
+                kind: Kind::Cut,
+            },
+        ];
+        let tool = [6.0, -1.0, 1.0];
+        assert_eq!(
+            Projection::Iso.project(tool),
+            Projection::Iso.project([5.0, 0.0, 0.0])
+        );
+        assert_eq!(active_edge(&path, 3, tool), Some(3));
+        assert_eq!(active_edge(&path, 1, tool), None);
+        assert_eq!(active_edge(&path, 2, tool), None);
     }
 }

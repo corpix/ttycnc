@@ -93,6 +93,7 @@ fn status(body: &str) -> Option<Status> {
                 });
             }
             "Ln" => status.line = value.parse().ok(),
+            "SimLine" => status.simulated_job_line = value.parse().ok(),
             _ => {}
         }
     }

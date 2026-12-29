@@ -113,6 +113,7 @@ pub enum Event {
     JobDone {
         name: String,
         seconds: f64,
+        completed_cut: bool,
     },
     JobStopped {
         name: String,
@@ -158,6 +159,7 @@ pub struct JobView {
     pub total: usize,
     pub sent: usize,
     pub acked: usize,
+    pub executing: Option<usize>,
     pub source: usize,
     pub source_lines: usize,
     pub seconds_left: f64,
@@ -1271,6 +1273,7 @@ impl Engine {
             self.emit(Event::JobDone {
                 name: job.name,
                 seconds: job.started.elapsed().as_secs_f64(),
+                completed_cut: state == State::Idle && job.errors == 0,
             });
         } else if let Run::Running(job) = &mut self.run
             && job.all_acked()
@@ -1396,6 +1399,11 @@ impl Engine {
                 total: program.lines.len(),
                 sent: job.next,
                 acked: job.acked,
+                executing: self
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.simulated_job_line)
+                    .filter(|&line| line < job.next),
                 source: job
                     .acked
                     .checked_sub(1)
@@ -1472,7 +1480,13 @@ fn send(conn: &mut Conn, line: &str, sync: bool, tag: Tag) -> io::Result<()> {
     let mut bytes = Vec::with_capacity(line.len() + 1);
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');
-    conn.port.write_all(&bytes)?;
+    if let Tag::Job(index) = tag
+        && let Some(simulator) = conn.port.as_mut().simulator()
+    {
+        simulator.write_job_line(&bytes, index);
+    } else {
+        conn.port.write_all(&bytes)?;
+    }
     conn.queue.push(line, sync, tag);
     Ok(())
 }

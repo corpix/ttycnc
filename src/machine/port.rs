@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -8,9 +9,15 @@ use crate::sim;
 pub const BAUD: u32 = 115_200;
 pub const SIM: &str = "Simulator";
 
-pub trait Port: Read + Write + Send {}
+pub trait Port: Read + Write + Send {
+    fn simulator(&mut self) -> Option<&mut sim::Device>;
+}
 
-impl<T: Read + Write + Send> Port for T {}
+impl<T: Read + Write + Send + 'static> Port for T {
+    fn simulator(&mut self) -> Option<&mut sim::Device> {
+        (self as &mut dyn Any).downcast_mut()
+    }
+}
 
 pub struct Device(pub Box<dyn Port>);
 

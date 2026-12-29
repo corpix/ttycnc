@@ -68,6 +68,7 @@ pub struct Status {
     pub overrides: Option<Overrides>,
     pub pins: String,
     pub line: Option<u32>,
+    pub(crate) simulated_job_line: Option<usize>,
 }
 
 impl Status {
@@ -85,6 +86,7 @@ impl Status {
             overrides: None,
             pins: String::new(),
             line: None,
+            simulated_job_line: None,
         }
     }
 }

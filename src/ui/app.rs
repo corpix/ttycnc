@@ -177,7 +177,17 @@ impl App {
                 }
                 Event::Error { code, text, .. } => self.notify(format!("error {code}: {text}")),
                 Event::Message(text) => self.notify(text),
-                Event::JobDone { name, seconds } => {
+                Event::JobDone {
+                    name,
+                    seconds,
+                    completed_cut,
+                } => {
+                    if completed_cut
+                        && let Some(loaded) = &self.loaded
+                        && loaded.name == name
+                    {
+                        self.view.finished_program = Some(loaded.program.clone());
+                    }
                     self.notify(format!("{name} done in {}", style::time(seconds)))
                 }
                 Event::JobStopped { name, acked } => {
@@ -423,6 +433,7 @@ impl App {
 
     fn start(&mut self) {
         if let Some(loaded) = &self.loaded {
+            self.view.finished_program = None;
             self.send(Command::Start {
                 name: loaded.name.clone(),
                 program: loaded.program.clone(),

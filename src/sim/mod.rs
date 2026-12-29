@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 mod arc;
+mod device;
 
 use arc::ArcMove;
+pub use device::Device;
 
 const RX_SIZE: usize = 127;
 const PLANNER: usize = 15;
@@ -97,6 +97,7 @@ struct Move {
     jog: bool,
     dwell: f64,
     probe: u8,
+    job_line: Option<usize>,
 }
 
 pub(crate) struct Machine {
@@ -117,8 +118,9 @@ pub(crate) struct Machine {
     check_position: Option<[f64; 3]>,
     alarm: bool,
     planner: VecDeque<Move>,
-    arc: Option<ArcMove>,
+    arc: Option<(ArcMove, Option<usize>)>,
     rx: Vec<u8>,
+    rx_lines: VecDeque<Option<usize>>,
     out: Vec<u8>,
     wco_changed: bool,
     ov_changed: bool,
@@ -211,6 +213,7 @@ impl Machine {
             planner: VecDeque::new(),
             arc: None,
             rx: Vec::new(),
+            rx_lines: VecDeque::new(),
             out: Vec::new(),
             wco_changed: true,
             ov_changed: true,
@@ -272,6 +275,9 @@ impl Machine {
             ("WPos", [0, 1, 2].map(|i| self.mpos[i] - self.wco[i]))
         };
         fields.push(format!("{}:{:.3},{:.3},{:.3}", p.0, p.1[0], p.1[1], p.1[2]));
+        if let Some(line) = self.planner.front().and_then(|m| m.job_line) {
+            fields.push(format!("SimLine:{line}"));
+        }
         if mask & 2 == 2 {
             fields.push(format!(
                 "Bf:{},{}",
@@ -324,6 +330,7 @@ impl Machine {
         self.planner.clear();
         self.arc = None;
         self.rx.clear();
+        self.rx_lines.clear();
         self.speed = 0.0;
         self.hold = false;
         self.cancel_jog = false;
@@ -376,7 +383,7 @@ impl Machine {
             })
     }
 
-    fn execute(&mut self, line: &str) -> Result<(), u16> {
+    fn execute(&mut self, line: &str, job_line: Option<usize>) -> Result<(), u16> {
         if line.is_empty() {
             return Ok(());
         }
@@ -456,6 +463,7 @@ impl Machine {
                     jog: false,
                     dwell: get(&ws, 'P').unwrap_or(0.0),
                     probe: 0,
+                    job_line,
                 });
             }
             return Ok(());
@@ -484,6 +492,7 @@ impl Machine {
                 jog: false,
                 dwell: 0.0,
                 probe: if has_g(&ws, 38.2) { 2 } else { 3 },
+                job_line,
             });
             self.pending_ok = true;
             return Ok(());
@@ -535,7 +544,7 @@ impl Machine {
             if self.check_position.is_some() {
                 self.check_position = Some(target);
             } else {
-                self.arc = Some(arc);
+                self.arc = Some((arc, job_line));
             }
             self.motion = motion;
             return Ok(());
@@ -555,6 +564,7 @@ impl Machine {
                 jog: false,
                 dwell: 0.0,
                 probe: 0,
+                job_line,
             });
         }
         Ok(())
@@ -630,6 +640,7 @@ impl Machine {
                     jog: true,
                     dwell: 0.0,
                     probe: 0,
+                    job_line: None,
                 });
                 Ok(())
             }
@@ -647,6 +658,10 @@ impl Machine {
     }
 
     fn receive(&mut self, data: &[u8]) {
+        self.receive_tagged(data, None);
+    }
+
+    fn receive_tagged(&mut self, data: &[u8], job_line: Option<usize>) {
         for &b in data {
             match b {
                 b'?' => self.status(),
@@ -684,6 +699,9 @@ impl Machine {
                         continue;
                     }
                     self.rx.push(b);
+                    if b == b'\n' {
+                        self.rx_lines.push_back(job_line);
+                    }
                     self.stats.max_rx = self.stats.max_rx.max(self.rx.len());
                 }
             }
@@ -758,7 +776,8 @@ impl Machine {
             self.rx.drain(..=idx);
             self.stats.lines += 1;
             self.stats.events.push(SimEvent::Line(line.clone()));
-            match self.execute(&line) {
+            let job_line = self.rx_lines.pop_front().flatten();
+            match self.execute(&line, job_line) {
                 Ok(()) if self.arc.is_some() => self.queue_arc_segments(),
                 Ok(()) if self.pending_ok => {}
                 Ok(()) => self.say("ok"),
@@ -772,7 +791,7 @@ impl Machine {
 
     fn queue_arc_segments(&mut self) {
         while self.planner.len() < PLANNER {
-            let Some(arc) = self.arc.as_mut() else {
+            let Some((arc, job_line)) = self.arc.as_mut() else {
                 break;
             };
             let (target, last) = arc.next_target();
@@ -782,12 +801,19 @@ impl Machine {
                 jog: false,
                 dwell: 0.0,
                 probe: 0,
+                job_line: *job_line,
             });
             if last {
                 self.arc = None;
                 self.say("ok");
             }
         }
+    }
+
+    fn advance(&mut self, dt: f64) {
+        self.parse_lines();
+        self.tick(dt);
+        self.parse_lines();
     }
 
     fn tick(&mut self, dt: f64) {
@@ -900,10 +926,7 @@ impl Sim {
     }
 
     pub fn device(&self) -> Device {
-        Device {
-            machine: self.machine.clone(),
-            last: Instant::now(),
-        }
+        Device::new(self.machine.clone())
     }
 
     pub fn stats(&self) -> Stats {
@@ -925,105 +948,38 @@ impl Sim {
     }
 }
 
-pub struct Device {
-    machine: Arc<Mutex<Machine>>,
-    last: Instant,
-}
-
-impl Device {
-    fn step(&mut self) -> Vec<u8> {
-        let mut m = self.machine.lock().unwrap();
-        let now = Instant::now();
-        let dt = (now - self.last).as_secs_f64() * m.options.scale;
-        self.last = now;
-        m.parse_lines();
-        m.tick(dt);
-        m.parse_lines();
-        std::mem::take(&mut m.out)
-    }
-}
-
-impl Read for Device {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let deadline = Instant::now() + Duration::from_millis(5);
-        loop {
-            let out = self.step();
-            if !out.is_empty() {
-                let n = out.len().min(buf.len());
-                buf[..n].copy_from_slice(&out[..n]);
-                if n < out.len() {
-                    let mut m = self.machine.lock().unwrap();
-                    let rest = out[n..].to_vec();
-                    m.out.splice(0..0, rest);
-                }
-                return Ok(n);
-            }
-            if Instant::now() >= deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-}
-
-impl Write for Device {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.machine.lock().unwrap().receive(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn read_line(device: &mut Device) -> String {
-        let mut line = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut byte = [0u8; 1];
-        while Instant::now() < deadline {
-            match device.read(&mut byte) {
-                Ok(1) if byte[0] == b'\n' => break,
-                Ok(1) => line.push(byte[0]),
-                _ => {}
-            }
-        }
-        String::from_utf8_lossy(&line).trim().to_string()
-    }
 
     #[test]
     fn reports_positions_along_a_clockwise_arc() {
         let mut machine = Machine::new(Options::default());
         machine.receive(b"G0 X-0.500 Y100.658\n");
-        machine.parse_lines();
-        machine.tick(5.0);
+        machine.advance(5.0);
         assert_eq!(machine.mpos, [-0.5, 100.658, 0.0]);
         machine.out.clear();
 
-        machine.receive(b"G2 X202.500 Y100.658 I101.500 J0 F6000\n");
-        machine.parse_lines();
+        machine.receive_tagged(b"G2 X202.500 Y100.658 I101.500 J0 F6000\n", Some(7));
+        machine.advance(0.0);
         assert_eq!(machine.planner.len(), PLANNER);
         assert!(machine.out.is_empty());
-        machine.tick(1.0);
+        machine.advance(1.0);
         assert_eq!(machine.state(), "Run");
         let [x, y, _] = machine.mpos;
         assert!(y > 160.0, "{:?}", machine.mpos);
         assert!(((x - 101.0).hypot(y - 100.658) - 101.5).abs() < 0.003);
         machine.receive(b"?");
-        let report = format!("<Run|MPos:{x:.3},{y:.3},0.000|");
+        let report = format!("<Run|MPos:{x:.3},{y:.3},0.000|SimLine:7|");
         assert!(String::from_utf8_lossy(&machine.out).starts_with(&report));
 
         machine.receive(b"!");
-        machine.tick(1.0);
+        machine.advance(1.0);
         assert_eq!(machine.state(), "Hold:0");
         assert_eq!(machine.mpos, [x, y, 0.0]);
         machine.receive(b"~");
         machine.out.clear();
-        machine.tick(10.0);
+        machine.advance(10.0);
         assert_eq!(machine.state(), "Idle");
         assert_eq!(machine.mpos, [202.5, 100.658, 0.0]);
         assert_eq!(machine.out, b"ok\r\n");
@@ -1033,17 +989,15 @@ mod tests {
     fn follows_a_modal_radius_arc_in_the_zx_plane() {
         let mut machine = Machine::new(Options::default());
         machine.receive(b"G0 X10\nG18 G3 X-10 Y6 R10 F600\n");
-        machine.parse_lines();
-        machine.tick(5.0);
+        machine.advance(5.0);
         assert_eq!(machine.mpos, [-10.0, 6.0, 0.0]);
 
         machine.receive(b"G91 X20 Y-6 R10\n");
-        machine.parse_lines();
-        machine.tick(1.6);
+        machine.advance(1.6);
         let [x, y, z] = machine.mpos;
         assert!(x.abs() < 0.5 && (y - 3.0).abs() < 0.1 && z > 9.9);
         assert!((x.hypot(z) - 10.0).abs() < 0.003);
-        machine.tick(5.0);
+        machine.advance(5.0);
         assert_eq!(machine.mpos, [10.0, 0.0, 0.0]);
     }
 
@@ -1051,7 +1005,7 @@ mod tests {
     fn checks_arc_geometry_from_the_previous_target_without_moving() {
         let mut machine = Machine::new(Options::default());
         machine.receive(b"$C\nG0 X10\nG2 X-10 I-10 F600\nX10 I10\nX11 I10\n");
-        machine.parse_lines();
+        machine.advance(0.0);
         assert_eq!(machine.state(), "Check");
         assert!(machine.planner.is_empty());
         assert_eq!(machine.mpos, [0.0; 3]);
@@ -1060,110 +1014,85 @@ mod tests {
 
     #[test]
     fn answers_and_moves() {
-        let sim = Sim::new(Options {
-            scale: 50.0,
-            ..Options::default()
-        });
-        let mut d = sim.device();
-        assert_eq!(read_line(&mut d), "");
-        assert_eq!(read_line(&mut d), "Grbl 1.1h ['$' for help]");
-        d.write_all(b"G1 X10 F1000\n").unwrap();
-        assert_eq!(read_line(&mut d), "ok");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while sim.stats().state != "Idle" || sim.stats().mpos[0] != 10.0 {
-            assert!(Instant::now() < deadline, "{:?}", sim.stats());
-            let _ = d.read(&mut [0u8; 64]);
-        }
-        d.write_all(b"?").unwrap();
-        let status = read_line(&mut d);
+        let mut machine = Machine::new(Options::default());
+        assert_eq!(
+            std::mem::take(&mut machine.out),
+            b"\r\nGrbl 1.1h ['$' for help]\r\n"
+        );
+        machine.receive(b"G1 X10 F1000\n");
+        machine.advance(1.0);
+        assert_eq!(std::mem::take(&mut machine.out), b"ok\r\n");
+        machine.receive(b"?");
+        let status = String::from_utf8_lossy(&machine.out);
         assert!(
             status.starts_with("<Idle|MPos:10.000,0.000,0.000|"),
             "{status}"
         );
-        d.write_all(b"G1 X0\nM6\n").unwrap();
-        assert_eq!(read_line(&mut d), "ok");
-        assert_eq!(read_line(&mut d), "error:20");
+        machine.out.clear();
+        machine.receive(b"G1 X0\nM6\n");
+        machine.advance(0.0);
+        assert_eq!(machine.out, b"ok\r\nerror:20\r\n");
     }
 
     #[test]
     fn overflow_is_counted() {
-        let sim = Sim::new(Options::default());
-        let mut d = sim.device();
-        d.write_all(&[b'G'; 130]).unwrap();
-        assert_eq!(sim.stats().overflows, 3);
-        assert_eq!(sim.stats().max_rx, 127);
-    }
-
-    fn run_until_quiet(d: &mut Device) -> String {
-        let mut out = String::new();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut buf = [0u8; 256];
-        while Instant::now() < deadline {
-            if let Ok(n) = d.read(&mut buf) {
-                out.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if out.contains("ok\r\n") && !out.trim_end().ends_with(']') {
-                    break;
-                }
-            }
-        }
-        out
+        let mut machine = Machine::new(Options::default());
+        machine.receive(&[b'G'; 130]);
+        assert_eq!(machine.stats.overflows, 3);
+        assert_eq!(machine.stats.max_rx, 127);
     }
 
     #[test]
     fn probe_stops_on_the_surface() {
-        let sim = Sim::new(Options {
-            scale: 20.0,
+        let mut machine = Machine::new(Options {
             probe_z: Some(-5.0),
             ..Options::default()
         });
-        let mut d = sim.device();
-        let _ = read_line(&mut d);
-        let _ = read_line(&mut d);
-        d.write_all(b"G38.2 Z-20 F300\n").unwrap();
-        let out = run_until_quiet(&mut d);
-        assert!(out.contains("[PRB:0.000,0.000,-5.000:1]"), "{out}");
-        assert!(out.find("[PRB").unwrap() < out.find("ok").unwrap());
-        let z = sim.stats().mpos[2];
+        machine.out.clear();
+        machine.receive(b"G38.2 Z-20 F300\n");
+        machine.advance(2.0);
+        assert_eq!(machine.out, b"[PRB:0.000,0.000,-5.000:1]\r\nok\r\n");
+        let z = machine.mpos[2];
         assert!(z < -5.0 && z > -5.5, "coasted to {z}");
-        d.write_all(b"?").unwrap();
-        assert!(read_line(&mut d).contains("Pn:P"));
-        d.write_all(b"G38.2 Z-20 F300\n").unwrap();
-        let out = run_until_quiet(&mut d);
+        machine.out.clear();
+        machine.receive(b"?");
+        assert!(String::from_utf8_lossy(&machine.out).contains("Pn:P"));
+        machine.out.clear();
+        machine.receive(b"G38.2 Z-20 F300\n");
+        machine.advance(0.0);
+        let out = String::from_utf8_lossy(&machine.out);
         assert!(out.contains("ALARM:4"), "{out}");
     }
 
     #[test]
     fn probe_miss_raises_alarm_for_g38_2_only() {
-        let sim = Sim::new(Options {
-            scale: 20.0,
+        let mut machine = Machine::new(Options {
             probe_z: Some(-50.0),
             ..Options::default()
         });
-        let mut d = sim.device();
-        let _ = read_line(&mut d);
-        let _ = read_line(&mut d);
-        d.write_all(b"G38.3 Z-2 F600\n").unwrap();
-        let out = run_until_quiet(&mut d);
-        assert!(
-            out.contains("[PRB:0.000,0.000,-2.000:0]") && !out.contains("ALARM"),
-            "{out}"
+        machine.out.clear();
+        machine.receive(b"G38.3 Z-2 F600\n");
+        machine.advance(1.0);
+        assert_eq!(machine.out, b"[PRB:0.000,0.000,-2.000:0]\r\nok\r\n");
+        machine.out.clear();
+        machine.receive(b"G38.2 Z-4 F600\n");
+        machine.advance(1.0);
+        assert_eq!(
+            machine.out,
+            b"[PRB:0.000,0.000,-4.000:0]\r\nALARM:5\r\nok\r\n"
         );
-        d.write_all(b"G38.2 Z-4 F600\n").unwrap();
-        let out = run_until_quiet(&mut d);
-        assert!(out.contains(":0]") && out.contains("ALARM:5"), "{out}");
-        assert!(sim.stats().alarm);
+        assert!(machine.alarm);
     }
 
     #[test]
     fn stuck_hold_reports_moving() {
-        let sim = Sim::new(Options::default());
-        let mut d = sim.device();
-        d.write_all(b"G1 X10 F600\n").unwrap();
-        let _ = d.read(&mut [0u8; 64]);
-        sim.stick_hold(true);
-        d.write_all(b"!").unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        let _ = d.read(&mut [0u8; 256]);
-        assert_eq!(sim.stats().state, "Hold:1");
+        let mut machine = Machine::new(Options::default());
+        machine.receive(b"G1 X10 F600\n");
+        machine.advance(0.1);
+        machine.stuck_hold = true;
+        machine.receive(b"!");
+        machine.advance(0.1);
+        assert_eq!(machine.speed, 0.0);
+        assert_eq!(machine.state(), "Hold:1");
     }
 }

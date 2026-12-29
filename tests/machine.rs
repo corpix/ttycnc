@@ -306,6 +306,21 @@ fn arcs_stream_completely_without_overflow() {
     assert!(close(s.mpos.unwrap(), p.end));
 }
 
+#[test]
+fn simulator_reports_active_motion_even_when_later_blocks_are_queued() {
+    let mut rig = Rig::fast();
+    let p = program("G21\nG90\nG1 X20 F60\nG1 Y20\n");
+    rig.start("execution-progress", &p);
+    let snap = rig.wait(Duration::from_secs(3), |snap, _| {
+        snap.wpos.is_some_and(|p| p[0] > 1.0 && p[0] < 19.0)
+    });
+    let job = snap.job.unwrap();
+    assert_eq!(job.acked, p.lines.len());
+    assert_eq!(job.executing, Some(2));
+    assert_eq!(snap.wpos.unwrap()[1], 0.0);
+    rig.done();
+}
+
 fn stop_rig() -> (Rig, Arc<Program>) {
     let mut rig = Rig::new(Options {
         scale: 4.0,
