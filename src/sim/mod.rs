@@ -3,6 +3,10 @@ use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod arc;
+
+use arc::ArcMove;
+
 const RX_SIZE: usize = 127;
 const PLANNER: usize = 15;
 
@@ -102,15 +106,18 @@ pub(crate) struct Machine {
     wco: [f64; 3],
     absolute: bool,
     inches: bool,
+    motion: u8,
+    plane: u8,
     feed: f64,
     speed: f64,
     hold: bool,
     stuck_hold: bool,
     pending_ok: bool,
     cancel_jog: bool,
-    check: bool,
+    check_position: Option<[f64; 3]>,
     alarm: bool,
     planner: VecDeque<Move>,
+    arc: Option<ArcMove>,
     rx: Vec<u8>,
     out: Vec<u8>,
     wco_changed: bool,
@@ -191,15 +198,18 @@ impl Machine {
             wco: [0.0; 3],
             absolute: true,
             inches: options.inches,
+            motion: 0,
+            plane: 17,
             feed: 0.0,
             speed: 0.0,
             hold: false,
             stuck_hold: false,
             pending_ok: false,
             cancel_jog: false,
-            check: false,
+            check_position: None,
             alarm: options.homing,
             planner: VecDeque::new(),
+            arc: None,
             rx: Vec::new(),
             out: Vec::new(),
             wco_changed: true,
@@ -243,7 +253,7 @@ impl Machine {
                 "Hold:0"
             }
             .into()
-        } else if self.check {
+        } else if self.check_position.is_some() {
             "Check".into()
         } else if let Some(m) = self.planner.front() {
             if m.jog { "Jog" } else { "Run" }.into()
@@ -312,13 +322,16 @@ impl Machine {
             self.say("ALARM:3");
         }
         self.planner.clear();
+        self.arc = None;
         self.rx.clear();
         self.speed = 0.0;
         self.hold = false;
         self.cancel_jog = false;
-        self.check = false;
+        self.check_position = None;
         self.absolute = true;
         self.inches = false;
+        self.motion = 0;
+        self.plane = 17;
         self.feed_ov = 100;
         self.rapid_ov = 100;
         self.spindle_ov = 100;
@@ -329,7 +342,9 @@ impl Machine {
     }
 
     fn last_target(&self) -> [f64; 3] {
-        self.planner.back().map(|m| m.target).unwrap_or(self.mpos)
+        self.check_position
+            .or_else(|| self.planner.back().map(|m| m.target))
+            .unwrap_or(self.mpos)
     }
 
     fn target(&self, ws: &[(char, f64)], absolute: bool, machine: bool) -> [f64; 3] {
@@ -399,10 +414,15 @@ impl Machine {
         if has_g(&ws, 91.0) {
             self.absolute = false;
         }
+        let plane = [17, 18, 19]
+            .into_iter()
+            .find(|&g| has_g(&ws, f64::from(g)))
+            .unwrap_or(self.plane);
+        self.plane = plane;
         if let Some(f) = get(&ws, 'F') {
             self.feed = f * if self.inches { 25.4 } else { 1.0 };
         }
-        if !self.check {
+        if self.check_position.is_none() {
             if let Some(speed) = get(&ws, 'S') {
                 self.spindle_speed = speed;
             }
@@ -429,7 +449,7 @@ impl Machine {
             return Ok(());
         }
         if has_g(&ws, 4.0) {
-            if !self.check {
+            if self.check_position.is_none() {
                 self.planner.push_back(Move {
                     target: self.last_target(),
                     feed: 0.0,
@@ -449,7 +469,8 @@ impl Machine {
                 return Err(22);
             }
             let target = self.target(&ws, self.absolute, false);
-            if self.check {
+            if self.check_position.is_some() {
+                self.check_position = Some(target);
                 return Ok(());
             }
             if self.touching() {
@@ -467,16 +488,62 @@ impl Machine {
             self.pending_ok = true;
             return Ok(());
         }
-        if !has_axes {
+        let explicit_motion = [0, 1, 2, 3, 80]
+            .into_iter()
+            .find(|&g| has_g(&ws, f64::from(g)));
+        let motion = explicit_motion.unwrap_or(self.motion);
+        let arc = matches!(motion, 2 | 3);
+        let machine = has_g(&ws, 53.0);
+        if machine && !matches!(motion, 0 | 1) {
+            return Err(30);
+        }
+        if !(has_axes || arc && explicit_motion.is_some()) {
+            self.motion = motion;
             return Ok(());
         }
-        let rapid = has_g(&ws, 0.0)
-            || (!has_g(&ws, 1.0) && !has_g(&ws, 2.0) && !has_g(&ws, 3.0) && self.last_rapid());
+        if motion == 80 {
+            return Err(31);
+        }
+        let rapid = motion == 0;
         if !rapid && self.feed <= 0.0 {
             return Err(22);
         }
-        let target = self.target(&ws, self.absolute, has_g(&ws, 53.0));
-        if !self.check {
+        let target = self.target(&ws, self.absolute, machine);
+        if arc {
+            if !has_axes {
+                return Err(26);
+            }
+            let axes = match plane {
+                18 => [2, 0, 1],
+                19 => [1, 2, 0],
+                _ => [0, 1, 2],
+            };
+            let tolerance = self.settings[&12]
+                .parse::<f64>()
+                .ok()
+                .filter(|t| t.is_finite() && *t > 0.0)
+                .unwrap_or(0.002);
+            let arc = ArcMove::new(
+                self.last_target(),
+                target,
+                &ws,
+                axes,
+                motion == 2,
+                if self.inches { 25.4 } else { 1.0 },
+                tolerance,
+            )?;
+            if self.check_position.is_some() {
+                self.check_position = Some(target);
+            } else {
+                self.arc = Some(arc);
+            }
+            self.motion = motion;
+            return Ok(());
+        }
+        self.motion = motion;
+        if self.check_position.is_some() {
+            self.check_position = Some(target);
+        } else {
             let feed = if rapid {
                 self.settings[&110].parse::<f64>().unwrap_or(500.0)
             } else {
@@ -491,10 +558,6 @@ impl Machine {
             });
         }
         Ok(())
-    }
-
-    fn last_rapid(&self) -> bool {
-        self.planner.back().map(|m| m.feed < 0.0).unwrap_or(false)
     }
 
     fn system(&mut self, cmd: &str) -> Result<(), u16> {
@@ -512,7 +575,9 @@ impl Machine {
             }
             "G" => {
                 let line = format!(
-                    "[GC:G0 G54 G17 {} {} G94 M{} M9 T0 F{:.0} S{:.0}]",
+                    "[GC:G{} G54 G{} {} {} G94 M{} M9 T0 F{:.0} S{:.0}]",
+                    self.motion,
+                    self.plane,
                     if self.inches { "G20" } else { "G21" },
                     if self.absolute { "G90" } else { "G91" },
                     self.spindle_mode,
@@ -538,11 +603,11 @@ impl Machine {
                 Ok(())
             }
             "C" => {
-                if self.check {
+                if self.check_position.is_some() {
                     self.say("[MSG:Disabled]");
                     self.reset();
                 } else {
-                    self.check = true;
+                    self.check_position = Some(self.mpos);
                     self.say("[MSG:Enabled]");
                 }
                 Ok(())
@@ -672,8 +737,9 @@ impl Machine {
     }
 
     fn parse_lines(&mut self) {
+        self.queue_arc_segments();
         while let Some(idx) = self.rx.iter().position(|&b| b == b'\n') {
-            if self.pending_ok {
+            if self.pending_ok || self.arc.is_some() {
                 break;
             }
             if self.planner.len() >= PLANNER {
@@ -693,12 +759,33 @@ impl Machine {
             self.stats.lines += 1;
             self.stats.events.push(SimEvent::Line(line.clone()));
             match self.execute(&line) {
+                Ok(()) if self.arc.is_some() => self.queue_arc_segments(),
                 Ok(()) if self.pending_ok => {}
                 Ok(()) => self.say("ok"),
                 Err(code) => {
                     self.stats.errors.push((line, code));
                     self.say(&format!("error:{code}"));
                 }
+            }
+        }
+    }
+
+    fn queue_arc_segments(&mut self) {
+        while self.planner.len() < PLANNER {
+            let Some(arc) = self.arc.as_mut() else {
+                break;
+            };
+            let (target, last) = arc.next_target();
+            self.planner.push_back(Move {
+                target,
+                feed: self.feed,
+                jog: false,
+                dwell: 0.0,
+                probe: 0,
+            });
+            if last {
+                self.arc = None;
+                self.say("ok");
             }
         }
     }
@@ -780,6 +867,7 @@ impl Machine {
                     self.probe_done(target, false, probe == 2);
                     return;
                 }
+                self.queue_arc_segments();
             } else {
                 for (i, delta) in d.iter().enumerate() {
                     self.mpos[i] += delta * step / dist;
@@ -791,6 +879,7 @@ impl Machine {
 
     fn inject_alarm(&mut self, code: u16) {
         self.planner.clear();
+        self.arc = None;
         self.speed = 0.0;
         self.hold = false;
         self.alarm = true;
@@ -904,6 +993,69 @@ mod tests {
             }
         }
         String::from_utf8_lossy(&line).trim().to_string()
+    }
+
+    #[test]
+    fn reports_positions_along_a_clockwise_arc() {
+        let mut machine = Machine::new(Options::default());
+        machine.receive(b"G0 X-0.500 Y100.658\n");
+        machine.parse_lines();
+        machine.tick(5.0);
+        assert_eq!(machine.mpos, [-0.5, 100.658, 0.0]);
+        machine.out.clear();
+
+        machine.receive(b"G2 X202.500 Y100.658 I101.500 J0 F6000\n");
+        machine.parse_lines();
+        assert_eq!(machine.planner.len(), PLANNER);
+        assert!(machine.out.is_empty());
+        machine.tick(1.0);
+        assert_eq!(machine.state(), "Run");
+        let [x, y, _] = machine.mpos;
+        assert!(y > 160.0, "{:?}", machine.mpos);
+        assert!(((x - 101.0).hypot(y - 100.658) - 101.5).abs() < 0.003);
+        machine.receive(b"?");
+        let report = format!("<Run|MPos:{x:.3},{y:.3},0.000|");
+        assert!(String::from_utf8_lossy(&machine.out).starts_with(&report));
+
+        machine.receive(b"!");
+        machine.tick(1.0);
+        assert_eq!(machine.state(), "Hold:0");
+        assert_eq!(machine.mpos, [x, y, 0.0]);
+        machine.receive(b"~");
+        machine.out.clear();
+        machine.tick(10.0);
+        assert_eq!(machine.state(), "Idle");
+        assert_eq!(machine.mpos, [202.5, 100.658, 0.0]);
+        assert_eq!(machine.out, b"ok\r\n");
+    }
+
+    #[test]
+    fn follows_a_modal_radius_arc_in_the_zx_plane() {
+        let mut machine = Machine::new(Options::default());
+        machine.receive(b"G0 X10\nG18 G3 X-10 Y6 R10 F600\n");
+        machine.parse_lines();
+        machine.tick(5.0);
+        assert_eq!(machine.mpos, [-10.0, 6.0, 0.0]);
+
+        machine.receive(b"G91 X20 Y-6 R10\n");
+        machine.parse_lines();
+        machine.tick(1.6);
+        let [x, y, z] = machine.mpos;
+        assert!(x.abs() < 0.5 && (y - 3.0).abs() < 0.1 && z > 9.9);
+        assert!((x.hypot(z) - 10.0).abs() < 0.003);
+        machine.tick(5.0);
+        assert_eq!(machine.mpos, [10.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn checks_arc_geometry_from_the_previous_target_without_moving() {
+        let mut machine = Machine::new(Options::default());
+        machine.receive(b"$C\nG0 X10\nG2 X-10 I-10 F600\nX10 I10\nX11 I10\n");
+        machine.parse_lines();
+        assert_eq!(machine.state(), "Check");
+        assert!(machine.planner.is_empty());
+        assert_eq!(machine.mpos, [0.0; 3]);
+        assert_eq!(machine.stats.errors, [("X11I10".into(), 33)]);
     }
 
     #[test]
